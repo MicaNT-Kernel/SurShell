@@ -241,7 +241,7 @@ void WindowManager::toggleMaximize(uint32_t windowId) {
     }
 }
 
-void WindowManager::snapWindow(uint32_t windowId, WindowState snapState) {
+void WindowManager::snapWindow(uint32_t windowId, WindowState snapState, bool triggerSnapAssist) {
     auto* win = findWindow(windowId);
     if (!win) return;
 
@@ -293,6 +293,161 @@ void WindowManager::snapWindow(uint32_t windowId, WindowState snapState) {
 
     if (stateChangedCb_) {
         stateChangedCb_(windowId, win->state, win->isActive);
+    }
+
+    // Trigger Snap Assist when snapped to Left or Right (if not already choosing companion)
+    if (triggerSnapAssist && !isSnapAssistActive_) {
+        if (snapState == WindowState::SnappedLeft) {
+            showSnapAssist(WindowState::SnappedRight);
+        } else if (snapState == WindowState::SnappedRight) {
+            showSnapAssist(WindowState::SnappedLeft);
+        }
+    }
+}
+
+void WindowManager::showSnapAssist(WindowState companionSlot) {
+    snapAssistCards_.clear();
+    snapAssistTargetSlot_ = companionSlot;
+
+    const Rect ws = availableWorkspace();
+    const int32_t halfWidth = ws.width / 2;
+
+    if (companionSlot == WindowState::SnappedRight) {
+        snapAssistBounds_ = Rect{ws.x + halfWidth, ws.y, halfWidth, ws.height};
+    } else if (companionSlot == WindowState::SnappedLeft) {
+        snapAssistBounds_ = Rect{ws.x, ws.y, halfWidth, ws.height};
+    } else {
+        snapAssistBounds_ = Rect{ws.x + halfWidth, ws.y, halfWidth, ws.height};
+    }
+
+    uint32_t activeId = activeWindowId_.value_or(0);
+    std::vector<WindowFrame*> candidates;
+    for (const auto& win : windows_) {
+        if (win->id != activeId && win->state != WindowState::SnappedLeft && win->state != WindowState::SnappedRight) {
+            candidates.push_back(win.get());
+        }
+    }
+
+    if (candidates.empty()) {
+        isSnapAssistActive_ = false;
+        return;
+    }
+
+    isSnapAssistActive_ = true;
+
+    const int32_t cardW = (std::min)(220, (snapAssistBounds_.width - 64) / 2);
+    const int32_t cardH = 130;
+    const int32_t startX = snapAssistBounds_.x + 24;
+    const int32_t startY = snapAssistBounds_.y + 54;
+    const int32_t spacingX = 16;
+    const int32_t spacingY = 16;
+
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        int32_t col = static_cast<int32_t>(i % 2);
+        int32_t row = static_cast<int32_t>(i / 2);
+        Rect cBounds{startX + col * (cardW + spacingX), startY + row * (cardH + spacingY), cardW, cardH};
+
+        SnapAssistCard card;
+        card.windowId = candidates[i]->id;
+        card.title = candidates[i]->title;
+        card.iconGlyph = candidates[i]->iconGlyph;
+        card.iconId = candidates[i]->iconId;
+        card.bounds = cBounds;
+        card.isHovered = false;
+        snapAssistCards_.push_back(std::move(card));
+    }
+}
+
+void WindowManager::hideSnapAssist() noexcept {
+    isSnapAssistActive_ = false;
+    snapAssistCards_.clear();
+}
+
+bool WindowManager::snapWindowKeyboard(uint32_t windowId, KeyCode arrowKey) {
+    auto* win = findWindow(windowId);
+    if (!win) return false;
+
+    if (arrowKey == KeyCode::Left) {
+        if (win->state == WindowState::SnappedRight) {
+            setWindowState(windowId, WindowState::Normal);
+        } else if (win->state == WindowState::SnappedLeft) {
+            snapWindow(windowId, WindowState::SnappedTopLeft);
+        } else {
+            snapWindow(windowId, WindowState::SnappedLeft);
+        }
+        return true;
+    }
+
+    if (arrowKey == KeyCode::Right) {
+        if (win->state == WindowState::SnappedLeft) {
+            setWindowState(windowId, WindowState::Normal);
+        } else if (win->state == WindowState::SnappedRight) {
+            snapWindow(windowId, WindowState::SnappedTopRight);
+        } else {
+            snapWindow(windowId, WindowState::SnappedRight);
+        }
+        return true;
+    }
+
+    if (arrowKey == KeyCode::Up) {
+        if (win->state == WindowState::SnappedBottomLeft) {
+            snapWindow(windowId, WindowState::SnappedTopLeft);
+        } else if (win->state == WindowState::SnappedBottomRight) {
+            snapWindow(windowId, WindowState::SnappedTopRight);
+        } else {
+            setWindowState(windowId, WindowState::Maximized);
+            hideSnapAssist();
+        }
+        return true;
+    }
+
+    if (arrowKey == KeyCode::Down) {
+        if (win->state == WindowState::Maximized) {
+            setWindowState(windowId, WindowState::Normal);
+        } else if (win->state == WindowState::SnappedTopLeft) {
+            snapWindow(windowId, WindowState::SnappedBottomLeft);
+        } else if (win->state == WindowState::SnappedTopRight) {
+            snapWindow(windowId, WindowState::SnappedBottomRight);
+        } else if (win->state == WindowState::SnappedLeft || win->state == WindowState::SnappedRight) {
+            setWindowState(windowId, WindowState::Normal);
+        } else {
+            setWindowState(windowId, WindowState::Minimized);
+        }
+        hideSnapAssist();
+        return true;
+    }
+
+    return false;
+}
+
+void WindowManager::triggerAeroShake(uint32_t activeWinId) {
+    auto* activeWin = findWindow(activeWinId);
+    if (!activeWin) return;
+
+    if (shakeMinimizedWindows_.empty()) {
+        for (auto& win : windows_) {
+            if (win->id != activeWinId && win->isVisible && win->state != WindowState::Minimized) {
+                shakeMinimizedWindows_.push_back(win->id);
+                win->state = WindowState::Minimized;
+                win->isVisible = false;
+                win->isActive = false;
+                if (stateChangedCb_) {
+                    stateChangedCb_(win->id, win->state, false);
+                }
+            }
+        }
+    } else {
+        for (uint32_t wid : shakeMinimizedWindows_) {
+            auto* win = findWindow(wid);
+            if (win) {
+                win->state = WindowState::Normal;
+                win->isVisible = true;
+                if (stateChangedCb_) {
+                    stateChangedCb_(win->id, win->state, win->isActive);
+                }
+            }
+        }
+        shakeMinimizedWindows_.clear();
     }
 }
 
@@ -382,6 +537,26 @@ void WindowManager::buildSnapZones(Point anchor) {
 bool WindowManager::onMouseDown(Point pt, MouseButton button) {
     if (button != MouseButton::Left && button != MouseButton::Right) return false;
 
+    // Check click on Snap Assist HUD
+    if (isSnapAssistActive_) {
+        if (snapAssistBounds_.contains(pt)) {
+            for (const auto& card : snapAssistCards_) {
+                if (card.bounds.contains(pt)) {
+                    const uint32_t chosenId = card.windowId;
+                    const auto slot = snapAssistTargetSlot_;
+                    hideSnapAssist();
+                    snapWindow(chosenId, slot, /*triggerSnapAssist=*/false);
+                    setWindowActive(chosenId);
+                    return true;
+                }
+            }
+            hideSnapAssist();
+            return true;
+        } else {
+            hideSnapAssist();
+        }
+    }
+
     // Check click on Snap Flyout
     if (isSnapFlyoutVisible_) {
         if (snapFlyoutBounds_.contains(pt)) {
@@ -423,6 +598,7 @@ bool WindowManager::onMouseDown(Point pt, MouseButton button) {
                 interactingWindowId_ = win->id;
                 dragStartMouse_ = pt;
                 dragStartWindowBounds_ = win->currentBounds;
+                shakeTracker_ = MouseShakeTracker{ .lastX = pt.x, .lastDirection = 0, .reversalCount = 0 };
                 return true;
             } else if (hit >= HitTestResult::BorderLeft && hit <= HitTestResult::BorderBottomRight) {
                 isResizing_ = true;
@@ -450,6 +626,13 @@ bool WindowManager::onMouseDown(Point pt, MouseButton button) {
 }
 
 bool WindowManager::onMouseMove(Point pt) {
+    // Snap Assist hover handling
+    if (isSnapAssistActive_ && snapAssistBounds_.contains(pt)) {
+        for (auto& card : snapAssistCards_) {
+            card.isHovered = card.bounds.contains(pt);
+        }
+    }
+
     // Snap Flyout hover handling
     if (isSnapFlyoutVisible_) {
         if (snapFlyoutBounds_.contains(pt)) {
@@ -473,6 +656,21 @@ bool WindowManager::onMouseMove(Point pt) {
     if (isDragging_) {
         auto* win = findWindow(interactingWindowId_);
         if (win) {
+            // Live mouse shake detection for Sovereign Aero Shake
+            const int32_t deltaX = pt.x - shakeTracker_.lastX;
+            if (std::abs(deltaX) > 20) {
+                const int32_t dir = (deltaX > 0) ? 1 : -1;
+                if (shakeTracker_.lastDirection != 0 && dir != shakeTracker_.lastDirection) {
+                    shakeTracker_.reversalCount++;
+                    if (shakeTracker_.reversalCount >= 3) {
+                        triggerAeroShake(interactingWindowId_);
+                        shakeTracker_.reversalCount = 0;
+                    }
+                }
+                shakeTracker_.lastDirection = dir;
+                shakeTracker_.lastX = pt.x;
+            }
+
             const int32_t dx = pt.x - dragStartMouse_.x;
             const int32_t dy = pt.y - dragStartMouse_.y;
 
@@ -599,6 +797,7 @@ bool WindowManager::onMouseUp(Point pt, MouseButton button) {
         isResizing_ = false;
         interactingWindowId_ = 0;
         resizeEdge_ = HitTestResult::None;
+        shakeTracker_ = MouseShakeTracker{};
     }
 
     if (activeWindowId_) {
@@ -675,6 +874,11 @@ bool WindowManager::onCharInput(char c) {
 }
 
 bool WindowManager::onKeyDown(KeyCode key, bool ctrl, bool shift, bool alt) {
+    if (isSnapAssistActive_ && key == KeyCode::Escape) {
+        hideSnapAssist();
+        return true;
+    }
+
     if (activeWindowId_) {
         auto* win = findWindow(*activeWindowId_);
         if (win && win->content) {
@@ -713,6 +917,28 @@ void WindowManager::renderSnapFlyout(Surface& surface) {
 void WindowManager::render(Surface& surface) {
     const auto& palette = ThemeManager::instance().palette();
     const auto& metrics = ThemeManager::instance().metrics();
+
+    // Sovereign Aero Peek: Render all visible windows as translucent glass silhouettes
+    if (isAeroPeekActive_) {
+        for (const auto& win : windows_) {
+            if (!win->isVisible || win->state == WindowState::Minimized) continue;
+            const Rect bounds = win->currentBounds;
+
+            // Translucent glass silhouette
+            surface.drawDropShadow(bounds, 14, 0.40f);
+            surface.applyAcrylicTint(bounds, Color::fromRgba(255, 255, 255, 25), 6);
+            surface.drawRoundedRect(bounds, metrics.windowCornerRadius, Color::fromRgba(0, 212, 255, 140), false);
+            if (bounds.width > 2 && bounds.height > 2) {
+                surface.drawRoundedRect(bounds.inflate(-1, -1), metrics.windowCornerRadius - 1, Color::fromRgba(255, 255, 255, 45), false);
+            }
+
+            // Window caption silhouette
+            Rect capRect = win->captionBounds();
+            IconRenderer::draw(surface, win->iconId, Rect{capRect.x + 10, capRect.y + (capRect.height - 16) / 2, 16, 16}, Color::fromRgba(0, 212, 255, 200));
+            surface.drawString(capRect.x + 32, capRect.y + 10, win->title, Color::fromRgba(255, 255, 255, 180), 1);
+        }
+        return;
+    }
 
     // Render windows back-to-front
     for (const auto& win : windows_) {
@@ -786,6 +1012,58 @@ void WindowManager::render(Surface& surface) {
     // 7. Render Live Aero Snap Silhouette Preview if active
     if (activeSnapPreview_.has_value()) {
         renderSnapPreview(surface);
+    }
+
+    // 8. Render Aero Snap Assist Companion Assistant if active
+    if (isSnapAssistActive_) {
+        renderSnapAssist(surface);
+    }
+}
+
+void WindowManager::renderSnapAssist(Surface& surface) {
+    if (!isSnapAssistActive_ || snapAssistCards_.empty()) return;
+    const auto& palette = ThemeManager::instance().palette();
+
+    // 1. Companion slot acrylic backdrop tint with drop shadow
+    surface.drawDropShadow(snapAssistBounds_, 16, 0.45f);
+    surface.applyAcrylicTint(snapAssistBounds_, Color::fromRgba(18, 26, 42, 190), 8);
+    surface.drawRoundedRect(snapAssistBounds_, 8, Color::fromRgba(0, 212, 255, 70), false);
+
+    // 2. Header text
+    surface.drawString(snapAssistBounds_.x + 24, snapAssistBounds_.y + 20, "SELECT A WINDOW TO SNAP", palette.accentColor, 1);
+
+    // 3. Render thumbnail cards
+    for (const auto& card : snapAssistCards_) {
+        const Rect cb = card.bounds;
+        Color cardBg = card.isHovered ? Color::fromRgba(35, 52, 85, 230) : Color::fromRgba(24, 34, 54, 210);
+        Color cardBorder = card.isHovered ? palette.accentColor : Color::fromRgba(255, 255, 255, 30);
+
+        surface.drawDropShadow(cb, card.isHovered ? 12 : 6, 0.35f);
+        surface.drawRoundedRect(cb, 6, cardBg, true);
+        surface.drawRoundedRect(cb, 6, cardBorder, false);
+
+        // Card Header: Icon + Title
+        const int32_t headerH = 26;
+        Rect iconBox{cb.x + 8, cb.y + 6, 16, 16};
+        IconRenderer::draw(surface, card.iconId, iconBox, palette.accentColor);
+
+        std::string dispTitle = card.title;
+        if (dispTitle.size() > 18) {
+            dispTitle = dispTitle.substr(0, 16) + "..";
+        }
+        surface.drawString(cb.x + 28, cb.y + 7, dispTitle, palette.textPrimary, 1);
+
+        // Card Thumbnail Preview: Scaled blit of candidate window's clientSurface
+        auto* candWin = findWindow(card.windowId);
+        if (candWin && candWin->clientSurface.width() > 0 && candWin->clientSurface.height() > 0) {
+            const Rect thumbBox{cb.x + 8, cb.y + headerH, cb.width - 16, cb.height - headerH - 8};
+            surface.drawRoundedRect(thumbBox, 4, Color::fromRgba(10, 15, 25, 200), true);
+            surface.drawRoundedRect(thumbBox, 4, Color::fromRgba(255, 255, 255, 20), false);
+
+            const Rect srcRect{0, 0, static_cast<int32_t>(candWin->clientSurface.width()), static_cast<int32_t>(candWin->clientSurface.height())};
+            const Rect dstRect{thumbBox.x + 2, thumbBox.y + 2, thumbBox.width - 4, thumbBox.height - 4};
+            surface.blitScaled(candWin->clientSurface, srcRect, dstRect, 240);
+        }
     }
 }
 

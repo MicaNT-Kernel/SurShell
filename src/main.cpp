@@ -46,6 +46,7 @@ surshell::KeyCode mapVkToKeyCode(WPARAM vk) {
         case VK_F5:     return surshell::KeyCode::F5;
         case VK_F11:    return surshell::KeyCode::F11;
         case VK_F12:    return surshell::KeyCode::F12;
+        case VK_OEM_COMMA: return surshell::KeyCode::Comma;
         case VK_LWIN:
         case VK_RWIN:   return surshell::KeyCode::Super;
         default:        break;

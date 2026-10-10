@@ -1182,6 +1182,15 @@ void SurShellDesktop::onMouseDown(Point pt, MouseButton button) {
         }
     }
 
+    // 3.5. Aero Peek / Show Desktop far-right corner strip
+    const Rect peekStrip{static_cast<int32_t>(width_) - 10, static_cast<int32_t>(height_) - 48, 10, 48};
+    if (peekStrip.contains(pt)) {
+        windowManager_.setAeroPeekActive(false);
+        isAeroPeekStripHovered_ = false;
+        toggleShowDesktop();
+        return;
+    }
+
     // 4. Taskbar (App Island, Tray Island, Start, Task View)
     if (taskbar_.bounds().contains(pt)) {
         taskbar_.onMouseDown(pt, button);
@@ -1211,6 +1220,20 @@ void SurShellDesktop::onMouseUp(Point pt, MouseButton button) {
 
 void SurShellDesktop::onMouseMove(Point pt) {
     currentMousePos_ = pt;
+
+    // Aero Peek Hover Strip (Far-Right edge of taskbar)
+    const Rect peekStrip{static_cast<int32_t>(width_) - 10, static_cast<int32_t>(height_) - 48, 10, 48};
+    if (peekStrip.contains(pt)) {
+        if (!isAeroPeekStripHovered_) {
+            isAeroPeekStripHovered_ = true;
+            windowManager_.setAeroPeekActive(true);
+        }
+    } else {
+        if (isAeroPeekStripHovered_) {
+            isAeroPeekStripHovered_ = false;
+            windowManager_.setAeroPeekActive(false);
+        }
+    }
 
     if (lockScreen_.isLocked()) {
         lockScreen_.onMouseMove(pt);
@@ -1415,6 +1438,26 @@ void SurShellDesktop::onKeyDown(KeyCode key, bool ctrl, bool shift, bool alt, bo
             toastManager_.showToast("Desktop Closed", closedName, IconId::TaskView);
         }
         return;
+    }
+
+    // Sovereign Aero Keyboard Shortcuts (Win + Arrow Keys, Win + Home, Win + Comma)
+    if (win && !ctrl && !alt) {
+        if (key == KeyCode::Left || key == KeyCode::Right || key == KeyCode::Up || key == KeyCode::Down) {
+            if (windowManager_.activeWindowId().has_value()) {
+                windowManager_.snapWindowKeyboard(*windowManager_.activeWindowId(), key);
+                return;
+            }
+        }
+        if (key == KeyCode::Home) {
+            if (windowManager_.activeWindowId().has_value()) {
+                windowManager_.triggerAeroShake(*windowManager_.activeWindowId());
+                return;
+            }
+        }
+        if (key == KeyCode::Comma) {
+            windowManager_.setAeroPeekActive(!windowManager_.isAeroPeekActive());
+            return;
+        }
     }
 
     if (key == KeyCode::Super) {

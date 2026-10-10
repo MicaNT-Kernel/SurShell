@@ -63,6 +63,15 @@ struct SnapZone {
     bool isHovered{false};
 };
 
+struct SnapAssistCard {
+    uint32_t windowId{0};
+    std::string title;
+    std::string iconGlyph{"[W]"};
+    IconId iconId{IconId::FileGeneric};
+    Rect bounds{};
+    bool isHovered{false};
+};
+
 class WindowManager {
 public:
     using WindowStateChangedCallback = std::function<void(uint32_t windowId, WindowState state, bool active)>;
@@ -78,7 +87,20 @@ public:
     void setWindowState(uint32_t windowId, WindowState state);
     void toggleMinimize(uint32_t windowId);
     void toggleMaximize(uint32_t windowId);
-    void snapWindow(uint32_t windowId, WindowState snapState);
+    void snapWindow(uint32_t windowId, WindowState snapState, bool triggerSnapAssist = true);
+
+    // Sovereign Aero Suite
+    bool snapWindowKeyboard(uint32_t windowId, KeyCode arrowKey);
+    void triggerAeroShake(uint32_t activeWinId);
+    void setAeroPeekActive(bool active) noexcept { isAeroPeekActive_ = active; }
+    [[nodiscard]] bool isAeroPeekActive() const noexcept { return isAeroPeekActive_; }
+
+    [[nodiscard]] bool isSnapAssistActive() const noexcept { return isSnapAssistActive_; }
+    void showSnapAssist(WindowState companionSlot);
+    void hideSnapAssist() noexcept;
+    [[nodiscard]] Rect snapAssistBounds() const noexcept { return snapAssistBounds_; }
+    [[nodiscard]] const std::vector<SnapAssistCard>& snapAssistCards() const noexcept { return snapAssistCards_; }
+    [[nodiscard]] const std::vector<uint32_t>& shakeMinimizedWindows() const noexcept { return shakeMinimizedWindows_; }
 
     [[nodiscard]] WindowFrame* findWindow(uint32_t windowId) noexcept;
     [[nodiscard]] const WindowFrame* findWindow(uint32_t windowId) const noexcept;
@@ -136,6 +158,23 @@ private:
     Point dragStartMouse_{0, 0};
     Rect dragStartWindowBounds_{0, 0, 0, 0};
 
+    // Modern Snap Assist Companion Assistant
+    bool isSnapAssistActive_{false};
+    Rect snapAssistBounds_{};
+    WindowState snapAssistTargetSlot_{WindowState::SnappedRight};
+    std::vector<SnapAssistCard> snapAssistCards_{};
+
+    // Aero Peek & Aero Shake State
+    bool isAeroPeekActive_{false};
+    std::vector<uint32_t> shakeMinimizedWindows_{};
+
+    struct MouseShakeTracker {
+        int32_t lastX{0};
+        int32_t lastDirection{0};
+        int32_t reversalCount{0};
+    };
+    MouseShakeTracker shakeTracker_{};
+
     WindowStateChangedCallback stateChangedCb_{};
     WindowClosedCallback closedCb_{};
 
@@ -144,6 +183,7 @@ private:
     void buildSnapZones(Point anchor);
     void renderSnapFlyout(Surface& surface);
     void renderSnapPreview(Surface& surface);
+    void renderSnapAssist(Surface& surface);
 };
 
 } // namespace surshell

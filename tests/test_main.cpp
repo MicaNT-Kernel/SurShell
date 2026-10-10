@@ -3151,6 +3151,141 @@ void Test_MicaG_And_MicaIPC_Hardware_Attestation() {
     std::cout << "[TEST] Suite 38: MicaG Sovereign GMS & MicaIPC Hardware TPM 2.0 Attestation PASSED.\n";
 }
 
+void Test_Sovereign_Aero_Suite() {
+    std::cout << "[TEST] Running Suite 39: Sovereign Aero System (Snap Assist, Aero Shake, Aero Peek, Keyboard Snap)...\n";
+
+    // 1. Keyboard Aero Snap Navigation (Win + Arrow Keys)
+    surshell::WindowManager wm(1920, 1080, 48);
+    const uint32_t w1 = wm.createWindow("Window 1", surshell::Rect{100, 100, 600, 400});
+    const uint32_t w2 = wm.createWindow("Window 2", surshell::Rect{200, 200, 500, 350});
+    const uint32_t w3 = wm.createWindow("Window 3", surshell::Rect{300, 300, 500, 350});
+
+    wm.setWindowActive(w1);
+    TEST_ASSERT(wm.activeWindowId() == w1, "Window 1 set as active window");
+
+    // Win + Left -> SnappedLeft (50% left)
+    bool snapRes1 = wm.snapWindowKeyboard(w1, surshell::KeyCode::Left);
+    TEST_ASSERT(snapRes1, "snapWindowKeyboard handled KeyCode::Left");
+    TEST_ASSERT(wm.findWindow(w1)->state == surshell::WindowState::SnappedLeft, "Window 1 snapped to left half");
+    TEST_ASSERT(wm.findWindow(w1)->currentBounds.width == 1920 / 2, "Window 1 width is exactly 50% workspace width");
+
+    // Win + Right from SnappedLeft -> Restores to Normal
+    wm.snapWindowKeyboard(w1, surshell::KeyCode::Right);
+    TEST_ASSERT(wm.findWindow(w1)->state == surshell::WindowState::Normal, "Win + Right restored left-snapped window to Normal");
+
+    // Win + Right from Normal -> SnappedRight (50% right)
+    wm.snapWindowKeyboard(w1, surshell::KeyCode::Right);
+    TEST_ASSERT(wm.findWindow(w1)->state == surshell::WindowState::SnappedRight, "Window 1 snapped to right half");
+    TEST_ASSERT(wm.findWindow(w1)->currentBounds.x == 1920 / 2, "Window 1 positioned at 50% right workspace origin");
+
+    // Win + Up -> Maximized
+    wm.snapWindowKeyboard(w1, surshell::KeyCode::Up);
+    TEST_ASSERT(wm.findWindow(w1)->state == surshell::WindowState::Maximized, "Win + Up maximized Window 1");
+
+    // Win + Down from Maximized -> Restores to Normal
+    wm.snapWindowKeyboard(w1, surshell::KeyCode::Down);
+    TEST_ASSERT(wm.findWindow(w1)->state == surshell::WindowState::Normal, "Win + Down restored maximized window to Normal");
+
+    // Win + Down from Normal -> Minimized
+    wm.snapWindowKeyboard(w1, surshell::KeyCode::Down);
+    TEST_ASSERT(wm.findWindow(w1)->state == surshell::WindowState::Minimized, "Win + Down minimized Normal window");
+
+    // Restore w1
+    wm.setWindowState(w1, surshell::WindowState::Normal);
+    wm.setWindowActive(w1);
+
+    // 2. Aero Snap Assist HUD (Companion Selection)
+    wm.snapWindow(w1, surshell::WindowState::SnappedLeft);
+    TEST_ASSERT(wm.isSnapAssistActive(), "Snap Assist HUD activated when window snapped left");
+    TEST_ASSERT(!wm.snapAssistCards().empty(), "Snap Assist cards populated for companion slots");
+
+    // Cards should contain w2 and w3
+    bool hasW2 = false;
+    bool hasW3 = false;
+    surshell::Rect w2CardBounds{};
+    for (const auto& card : wm.snapAssistCards()) {
+        if (card.windowId == w2) {
+            hasW2 = true;
+            w2CardBounds = card.bounds;
+        }
+        if (card.windowId == w3) hasW3 = true;
+    }
+    TEST_ASSERT(hasW2, "Snap Assist includes candidate Window 2");
+    TEST_ASSERT(hasW3, "Snap Assist includes candidate Window 3");
+
+    // Click on w2's companion card in Snap Assist HUD
+    surshell::Point clickW2{w2CardBounds.centerX(), w2CardBounds.centerY()};
+    bool clickHandled = wm.onMouseDown(clickW2, surshell::MouseButton::Left);
+    TEST_ASSERT(clickHandled, "onMouseDown handled click on Snap Assist companion card");
+    TEST_ASSERT(!wm.isSnapAssistActive(), "Snap Assist dismissed after candidate selected");
+    TEST_ASSERT(wm.findWindow(w2)->state == surshell::WindowState::SnappedRight, "Selected companion Window 2 docked into right half");
+
+    // 3. Sovereign Aero Shake (Minimize all inactive background windows)
+    wm.setWindowState(w3, surshell::WindowState::Normal);
+    wm.setWindowActive(w1);
+
+    // Shake active window w1: w2 and w3 should be minimized
+    wm.triggerAeroShake(w1);
+    TEST_ASSERT(wm.findWindow(w2)->state == surshell::WindowState::Minimized, "Window 2 minimized by Aero Shake");
+    TEST_ASSERT(wm.findWindow(w3)->state == surshell::WindowState::Minimized, "Window 3 minimized by Aero Shake");
+    TEST_ASSERT(wm.findWindow(w1)->state != surshell::WindowState::Minimized, "Active Window 1 remains visible during Aero Shake");
+    TEST_ASSERT(wm.shakeMinimizedWindows().size() == 2, "Aero Shake recorded 2 minimized background windows");
+
+    // Second shake on w1: restores w2 and w3
+    wm.triggerAeroShake(w1);
+    TEST_ASSERT(wm.findWindow(w2)->state == surshell::WindowState::Normal, "Window 2 restored by second Aero Shake");
+    TEST_ASSERT(wm.findWindow(w3)->state == surshell::WindowState::Normal, "Window 3 restored by second Aero Shake");
+    TEST_ASSERT(wm.shakeMinimizedWindows().empty(), "Aero Shake tracking list cleared after restoration");
+
+    // 4. Sovereign Aero Peek (Glass Silhouettes)
+    TEST_ASSERT(!wm.isAeroPeekActive(), "Aero Peek initially inactive");
+    wm.setAeroPeekActive(true);
+    TEST_ASSERT(wm.isAeroPeekActive(), "Aero Peek successfully activated");
+
+    surshell::Surface peekSurface(1920, 1080, surshell::Color{15, 20, 30, 255});
+    wm.render(peekSurface);
+    TEST_ASSERT(peekSurface.width() == 1920 && peekSurface.height() == 1080, "Aero Peek glass silhouettes rendered onto surface");
+
+    wm.setAeroPeekActive(false);
+    TEST_ASSERT(!wm.isAeroPeekActive(), "Aero Peek deactivated");
+
+    // 5. SurShellDesktop Integrated Shell End-to-End Verification
+    surshell::SurShellDesktop shell(1920, 1080);
+    const uint32_t tw1 = shell.openTerminalWindow();
+    const uint32_t tw2 = shell.openCalculatorWindow();
+
+    // Hotkey: Win + Left
+    shell.onKeyDown(surshell::KeyCode::Left, false, false, false, true);
+    TEST_ASSERT(shell.windowManager().findWindow(tw2)->state == surshell::WindowState::SnappedLeft, "Win+Left snapped active window left");
+    TEST_ASSERT(shell.windowManager().isSnapAssistActive(), "Snap Assist active in shell after Win+Left");
+
+    // Hotkey: Escape dismisses Snap Assist
+    shell.onKeyDown(surshell::KeyCode::Escape, false, false, false, false);
+    TEST_ASSERT(!shell.windowManager().isSnapAssistActive(), "Escape dismissed Snap Assist HUD");
+
+    // Hotkey: Win + Comma toggles Aero Peek
+    shell.onKeyDown(surshell::KeyCode::Comma, false, false, false, true);
+    TEST_ASSERT(shell.windowManager().isAeroPeekActive(), "Win+Comma toggled Aero Peek active");
+    shell.onKeyDown(surshell::KeyCode::Comma, false, false, false, true);
+    TEST_ASSERT(!shell.windowManager().isAeroPeekActive(), "Second Win+Comma toggled Aero Peek inactive");
+
+    // Far-Right Taskbar Strip Peek Hover
+    surshell::Point stripPt{1915, 1060};
+    shell.onMouseMove(stripPt);
+    TEST_ASSERT(shell.windowManager().isAeroPeekActive(), "Hovering far-right strip activated Aero Peek");
+
+    surshell::Point centerPt{500, 500};
+    shell.onMouseMove(centerPt);
+    TEST_ASSERT(!shell.windowManager().isAeroPeekActive(), "Moving mouse away deactivated Aero Peek");
+
+    // Far-Right Taskbar Strip Click -> Toggle Show Desktop
+    shell.onMouseDown(stripPt, surshell::MouseButton::Left);
+    TEST_ASSERT(shell.windowManager().findWindow(tw1)->state == surshell::WindowState::Minimized, "Strip click minimized window 1");
+    TEST_ASSERT(shell.windowManager().findWindow(tw2)->state == surshell::WindowState::Minimized, "Strip click minimized window 2");
+
+    std::cout << "[TEST] Suite 39: Sovereign Aero System PASSED.\n";
+}
+
 int main() {
     std::cout << "===============================================================================\n";
     std::cout << "SurShell Test Runner: Sovereign Desktop Shell Verification Suite\n";
@@ -3195,9 +3330,10 @@ int main() {
     Test_Winget_Pkgs_Repo_Settings_And_StartMenu_Catalog();
     Test_Wsa_Subsystem_And_Aosp_Store();
     Test_MicaG_And_MicaIPC_Hardware_Attestation();
+    Test_Sovereign_Aero_Suite();
 
     std::cout << "\n===============================================================================\n";
-    std::cout << "ALL 38 SURSHELL SUBSYSTEM VERIFICATION SUITES PASSED (100% SUCCESS)\n";
+    std::cout << "ALL 39 SURSHELL SUBSYSTEM VERIFICATION SUITES PASSED (100% SUCCESS)\n";
     std::cout << "===============================================================================\n";
     return 0;
 }

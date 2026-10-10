@@ -148,6 +148,7 @@ private:
 
     Point currentMousePos_{0, 0};
     bool showTopBar_{false}; // Default false for authentic Windows edge-to-edge desktop experience
+    bool isAeroPeekStripHovered_{false};
 
     void setupDefaultEnvironment();
     void wireSubsystemCallbacks();
