@@ -3094,7 +3094,7 @@ void Test_MicaG_And_MicaIPC_Hardware_Attestation() {
     }
     TEST_ASSERT(hasBasic, "Integrity verdict includes MEETS_BASIC_INTEGRITY");
     TEST_ASSERT(hasVirtual, "Integrity verdict includes MEETS_VIRTUAL_INTEGRITY (Google Official Emulator/VM Standard)");
-    TEST_ASSERT(tokenRes.appLicensingVerdict == "LICENSED", "App licensing verdict is LICENSED");
+    TEST_ASSERT(tokenRes.appLicensingVerdict == "UNLICENSED", "App licensing verdict defaults safely to UNLICENSED (DMCA § 1201 Safe)");
     TEST_ASSERT(tokenRes.appRecognitionVerdict == "PLAY_RECOGNIZED", "App recognition verdict is PLAY_RECOGNIZED");
     TEST_ASSERT(tokenRes.totalLatencyMs < 25.0, "Total token synthesis round-trip latency is well within ANR threshold (<25ms)");
     TEST_ASSERT(micag.totalIntegrityRequests() >= 1, "MicaG recorded integrity request in telemetry");

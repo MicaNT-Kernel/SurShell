@@ -310,7 +310,8 @@ PlayIntegrityTokenResult MicaGManager::requestIntegrityToken(
         res.deviceRecognitionVerdicts.push_back("MEETS_DEVICE_INTEGRITY");
     }
 
-    res.appLicensingVerdict = "LICENSED";
+    // DMCA § 1201 Compliance: Default to UNLICENSED to avoid license circumvention
+    res.appLicensingVerdict = "UNLICENSED";
     res.appRecognitionVerdict = "PLAY_RECOGNIZED";
     res.tokenJwe = synthesizeJwtToken(res);
     res.success = true;
