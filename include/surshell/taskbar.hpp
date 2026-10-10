@@ -20,13 +20,35 @@
 namespace surshell {
 
 struct TaskItem {
+    std::string appId{};
     uint32_t windowId{0};
-    std::string title;
-    std::string iconGlyph;
+    std::string title{};
+    std::string iconGlyph{};
     IconId iconId{IconId::Terminal};
+    bool isPinned{false};
+    bool isRunning{false};
     bool isActive{false};
     bool isMinimized{false};
     Rect bounds{};
+};
+
+struct TaskbarContextMenuItem {
+    std::string id{};
+    std::string label{};
+    IconId iconId{IconId::FileGeneric};
+    bool isSeparator{false};
+    Rect bounds{};
+};
+
+struct TaskbarContextMenu {
+    bool isOpen{false};
+    Point position{0, 0};
+    std::vector<TaskbarContextMenuItem> items{};
+    int32_t hoveredIndex{-1};
+    Rect bounds{};
+    int32_t targetTaskIndex{-1}; // -1 for empty taskbar context menu
+    std::string targetAppId{};
+    uint32_t targetWindowId{0};
 };
 
 class Taskbar {
@@ -36,6 +58,8 @@ public:
     using TaskItemClickCallback = std::function<void(uint32_t windowId)>;
     using TrayClickCallback = std::function<void()>;
     using TaskViewClickCallback = std::function<void()>;
+    using AppLaunchCallback = std::function<void(const std::string& appId)>;
+    using TaskbarContextMenuActionCallback = std::function<void(const std::string& actionId, const std::string& appId, uint32_t windowId)>;
 
     Taskbar(uint32_t screenWidth, uint32_t screenHeight);
 
@@ -47,6 +71,8 @@ public:
     void setTaskItemClickCallback(TaskItemClickCallback cb) { taskClickCallback_ = std::move(cb); }
     void setTrayClickCallback(TrayClickCallback cb) { trayClickCallback_ = std::move(cb); }
     void setTaskViewClickCallback(TaskViewClickCallback cb) { taskViewClickCallback_ = std::move(cb); }
+    void setAppLaunchCallback(AppLaunchCallback cb) { appLaunchCallback_ = std::move(cb); }
+    void setContextMenuActionCallback(TaskbarContextMenuActionCallback cb) { contextMenuActionCallback_ = std::move(cb); }
 
     void setStyle(TaskbarStyle style) noexcept { style_ = style; recalculateLayout(); }
     [[nodiscard]] TaskbarStyle style() const noexcept { return style_; }
@@ -60,7 +86,18 @@ public:
     [[nodiscard]] Rect searchButtonBounds() const noexcept { return searchButtonBounds_; }
     [[nodiscard]] Rect taskViewButtonBounds() const noexcept { return taskViewButtonBounds_; }
 
-    void addOrUpdateTask(uint32_t windowId, std::string title, std::string glyph, bool active, bool minimized, std::optional<IconId> iconId = std::nullopt);
+    void pinApp(std::string appId, std::string title, IconId iconId, std::string glyph = "");
+    void unpinApp(std::string_view appId);
+    [[nodiscard]] bool isAppPinned(std::string_view appId) const noexcept;
+    [[nodiscard]] const TaskItem* findTaskByAppId(std::string_view appId) const noexcept;
+    [[nodiscard]] const TaskItem* findTaskByWindowId(uint32_t windowId) const noexcept;
+
+    void openContextMenu(Point pt, int32_t taskIndex = -1);
+    void closeContextMenu() noexcept;
+    [[nodiscard]] const TaskbarContextMenu& contextMenu() const noexcept { return contextMenu_; }
+    void renderContextMenu(Surface& surface) const;
+
+    void addOrUpdateTask(uint32_t windowId, std::string title, std::string glyph, bool active, bool minimized, std::optional<IconId> iconId = std::nullopt, std::optional<std::string> appId = std::nullopt);
     void removeTask(uint32_t windowId);
     void setActiveTask(uint32_t windowId);
 
@@ -106,6 +143,7 @@ private:
     bool isSearchHovered_{false};
     bool isTaskViewHovered_{false};
     int32_t hoveredTaskWindowId_{-1};
+    Point currentMousePos_{-1, -1};
 
     std::vector<TaskItem> tasks_{};
 
@@ -114,6 +152,9 @@ private:
     TaskItemClickCallback taskClickCallback_{};
     TrayClickCallback trayClickCallback_{};
     TaskViewClickCallback taskViewClickCallback_{};
+    AppLaunchCallback appLaunchCallback_{};
+    TaskbarContextMenuActionCallback contextMenuActionCallback_{};
+    TaskbarContextMenu contextMenu_{};
     WindowPreviewProvider previewProvider_{};
     PreviewCloseCallback previewCloseCallback_{};
 

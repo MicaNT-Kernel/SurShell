@@ -99,6 +99,13 @@ void SurShellDesktop::setupDefaultEnvironment() {
         .iconId = IconId::Settings
     });
 
+    // 2b. Pin Sovereign Core Launchers to Taskbar Dock
+    taskbar_.pinApp("explorer", "File Explorer", IconId::FileExplorer, "[E]");
+    taskbar_.pinApp("cmd", "Command Prompt", IconId::Terminal, ">_");
+    taskbar_.pinApp("app_hub", "App Hub", IconId::AppHub, "[HUB]");
+    taskbar_.pinApp("settings", "Settings", IconId::Settings, "[*]");
+    taskbar_.pinApp("taskmgr", "Task Manager", IconId::TaskManager, "[T]");
+
     // Populate Host Applications into Search Hub
     searchHub_.populateHostApplications(startMenu_.allApps());
 
@@ -629,6 +636,71 @@ void SurShellDesktop::wireSubsystemCallbacks() {
         }
     });
 
+    // 2b. Taskbar Pinned App Launch Callback (Launches unlaunched pinned dock icons)
+    taskbar_.setAppLaunchCallback([this](const std::string& appId) {
+        if (appId == "explorer") {
+            openFileExplorerWindow("C:\\Users\\admin");
+        } else if (appId == "cmd") {
+            openTerminalWindow("C:\\Users\\admin");
+        } else if (appId == "app_hub" || appId == "store" || appId == "winget") {
+            openAppHubWindow();
+        } else if (appId == "settings") {
+            openSettingsWindow();
+        } else if (appId == "taskmgr") {
+            openTaskManagerWindow();
+        } else {
+            for (const auto& a : startMenu_.allApps()) {
+                if (a.id == appId) {
+                    kernelBridge_.spawnProcess(a.executablePath, a.arguments);
+                    toastManager_.showToast("Launched Application", a.title, IconRenderer::iconForAppId(a.id));
+                    break;
+                }
+            }
+        }
+    });
+
+    // 2c. Taskbar Right-Click Context Menu Action Callback
+    taskbar_.setContextMenuActionCallback([this](const std::string& actionId, const std::string& appId, uint32_t windowId) {
+        if (actionId == "new_window") {
+            if (appId == "explorer") openFileExplorerWindow("C:\\Users\\admin");
+            else if (appId == "cmd") openTerminalWindow("C:\\Users\\admin");
+            else if (appId == "app_hub") openAppHubWindow();
+            else if (appId == "settings") openSettingsWindow();
+            else if (appId == "taskmgr") openTaskManagerWindow();
+            else {
+                for (const auto& a : startMenu_.allApps()) {
+                    if (a.id == appId) {
+                        kernelBridge_.spawnProcess(a.executablePath, a.arguments);
+                        break;
+                    }
+                }
+            }
+        } else if (actionId == "pin") {
+            for (const auto& a : startMenu_.allApps()) {
+                if (a.id == appId) {
+                    taskbar_.pinApp(a.id, a.title, IconRenderer::iconForAppId(a.id), a.iconGlyph);
+                    toastManager_.showToast("Taskbar Dock", a.title + " pinned to taskbar", IconId::StartPrism);
+                    return;
+                }
+            }
+            taskbar_.pinApp(appId, appId, IconId::FileGeneric);
+            toastManager_.showToast("Taskbar Dock", appId + " pinned to taskbar", IconId::StartPrism);
+        } else if (actionId == "unpin") {
+            taskbar_.unpinApp(appId);
+            toastManager_.showToast("Taskbar Dock", "Unpinned from taskbar", IconId::Delete);
+        } else if (actionId == "close_window") {
+            if (windowId != 0) {
+                windowManager_.closeWindow(windowId);
+            }
+        } else if (actionId == "taskmgr") {
+            openTaskManagerWindow();
+        } else if (actionId == "settings") {
+            openSettingsWindow();
+        } else if (actionId == "show_desktop") {
+            toggleShowDesktop();
+        }
+    });
+
     // 3. Taskbar Tray Island click toggles Quick Settings flyout
     taskbar_.setTrayClickCallback([this]() {
         quickSettings_.toggle();
@@ -974,6 +1046,38 @@ void SurShellDesktop::wireSubsystemCallbacks() {
         }
     });
 
+    // 8b. Start Menu Context Menu and Pinned Queries
+    startMenu_.setTaskbarPinnedQuery([this](std::string_view appId) {
+        return taskbar_.isAppPinned(appId);
+    });
+
+    startMenu_.setContextMenuActionCallback([this](const std::string& actionId, const ShellAppEntry& app) {
+        if (actionId == "open") {
+            if (app.executablePath == "C:\\Windows\\explorer.exe" || app.id == "explorer") openFileExplorerWindow("C:\\Users\\admin");
+            else if (app.executablePath == "C:\\Windows\\System32\\cmd.exe" || app.id == "cmd") openTerminalWindow("C:\\Users\\admin");
+            else if (app.executablePath == "C:\\Windows\\System32\\control.exe" || app.id == "settings") openSettingsWindow();
+            else if (app.executablePath == "C:\\Windows\\System32\\taskmgr.exe" || app.id == "taskmgr") openTaskManagerWindow();
+            else if (app.executablePath == "C:\\Windows\\System32\\winget.exe" || app.id == "app_hub") openAppHubWindow();
+            else kernelBridge_.spawnProcess(app.executablePath, app.arguments);
+        } else if (actionId == "run_admin") {
+            toastManager_.showToast("Sovereign Elevation", "Elevated to Administrator: " + app.title, IconId::ShieldAdmin, Color::fromHex(0xFFB703));
+            if (app.executablePath == "C:\\Windows\\System32\\cmd.exe" || app.id == "cmd") openTerminalWindow("C:\\Windows\\System32");
+            else kernelBridge_.spawnProcess(app.executablePath, app.arguments);
+        } else if (actionId == "pin_taskbar") {
+            taskbar_.pinApp(app.id, app.title, IconRenderer::iconForAppId(app.id), app.iconGlyph);
+            toastManager_.showToast("Taskbar Dock", app.title + " pinned to taskbar", IconId::StartPrism);
+        } else if (actionId == "unpin_taskbar") {
+            taskbar_.unpinApp(app.id);
+            toastManager_.showToast("Taskbar Dock", app.title + " unpinned from taskbar", IconId::Delete);
+        } else if (actionId == "pin_start") {
+            startMenu_.setAppPinnedToStart(app.id, true);
+            toastManager_.showToast("Start Menu", app.title + " pinned to Start", IconId::StartPrism);
+        } else if (actionId == "unpin_start") {
+            startMenu_.setAppPinnedToStart(app.id, false);
+            toastManager_.showToast("Start Menu", app.title + " unpinned from Start", IconId::Delete);
+        }
+    });
+
     // 9. Start Menu Power Option callback
     startMenu_.setPowerCallback([this](PowerAction action) {
         switch (action) {
@@ -1173,7 +1277,8 @@ void SurShellDesktop::onMouseDown(Point pt, MouseButton button) {
     const Rect smBounds = startMenu_.calculateBounds(width_, height_, taskbar_.bounds().height);
     if (startMenu_.isOpen()) {
         const bool inFlyout = (startMenu_.isPowerFlyoutOpen() && startMenu_.powerFlyoutBounds(smBounds).contains(pt)) ||
-                              (startMenu_.isUserFlyoutOpen() && startMenu_.userFlyoutBounds(smBounds).contains(pt));
+                              (startMenu_.isUserFlyoutOpen() && startMenu_.userFlyoutBounds(smBounds).contains(pt)) ||
+                              (startMenu_.contextMenu().isOpen && startMenu_.contextMenu().bounds.contains(pt));
         if (smBounds.contains(pt) || inFlyout) {
             startMenu_.onMouseDown(pt, button, smBounds);
             return;
@@ -1191,8 +1296,8 @@ void SurShellDesktop::onMouseDown(Point pt, MouseButton button) {
         return;
     }
 
-    // 4. Taskbar (App Island, Tray Island, Start, Task View)
-    if (taskbar_.bounds().contains(pt)) {
+    // 4. Taskbar (App Island, Tray Island, Start, Task View, or Taskbar Context Menu)
+    if (taskbar_.bounds().contains(pt) || (taskbar_.contextMenu().isOpen && taskbar_.contextMenu().bounds.contains(pt))) {
         taskbar_.onMouseDown(pt, button);
         return;
     }

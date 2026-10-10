@@ -549,6 +549,7 @@ void StartMenu::close() noexcept {
     isOpen_ = false;
     isPowerFlyoutOpen_ = false;
     isUserFlyoutOpen_ = false;
+    closeContextMenu();
     searchQuery_.clear();
 }
 
@@ -581,40 +582,187 @@ void StartMenu::refreshFilter() {
     filteredApps_.clear();
     if (searchQuery_.empty()) {
         filteredApps_ = allApps_;
-        return;
+    } else {
+        std::string lowerQuery = searchQuery_;
+        std::transform(lowerQuery.begin(), lowerQuery.end(), lowerQuery.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+
+        for (const auto& app : allApps_) {
+            std::string lowerTitle = app.title;
+            std::transform(lowerTitle.begin(), lowerTitle.end(), lowerTitle.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
+
+            std::string lowerId = app.id;
+            std::transform(lowerId.begin(), lowerId.end(), lowerId.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
+
+            std::string lowerExe = app.executablePath;
+            std::transform(lowerExe.begin(), lowerExe.end(), lowerExe.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
+
+            std::string lowerExeName = lowerExe;
+            const size_t slashPos = lowerExe.find_last_of("\\/");
+            if (slashPos != std::string::npos) {
+                lowerExeName = lowerExe.substr(slashPos + 1);
+            }
+
+            if (lowerTitle.find(lowerQuery) != std::string::npos ||
+                lowerId.find(lowerQuery) != std::string::npos ||
+                lowerExeName.find(lowerQuery) != std::string::npos) {
+                filteredApps_.push_back(app);
+            }
+        }
     }
 
-    std::string lowerQuery = searchQuery_;
-    std::transform(lowerQuery.begin(), lowerQuery.end(), lowerQuery.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
+    // Build Alphabetical A-Z sorted apps and section header items
+    sortedAllApps_ = filteredApps_;
+    std::sort(sortedAllApps_.begin(), sortedAllApps_.end(), [](const ShellAppEntry& a, const ShellAppEntry& b) {
+        std::string sa = a.title;
+        std::string sb = b.title;
+        for (char& c : sa) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for (char& c : sb) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return sa < sb;
     });
 
-    for (const auto& app : allApps_) {
-        std::string lowerTitle = app.title;
-        std::transform(lowerTitle.begin(), lowerTitle.end(), lowerTitle.begin(), [](unsigned char c) {
-            return static_cast<char>(std::tolower(c));
-        });
-
-        std::string lowerId = app.id;
-        std::transform(lowerId.begin(), lowerId.end(), lowerId.begin(), [](unsigned char c) {
-            return static_cast<char>(std::tolower(c));
-        });
-
-        std::string lowerExe = app.executablePath;
-        std::transform(lowerExe.begin(), lowerExe.end(), lowerExe.begin(), [](unsigned char c) {
-            return static_cast<char>(std::tolower(c));
-        });
-
-        std::string lowerExeName = lowerExe;
-        const size_t slashPos = lowerExe.find_last_of("\\/");
-        if (slashPos != std::string::npos) {
-            lowerExeName = lowerExe.substr(slashPos + 1);
+    allAppsList_.clear();
+    char currentLetter = '\0';
+    for (size_t i = 0; i < sortedAllApps_.size(); ++i) {
+        const auto& app = sortedAllApps_[i];
+        char firstChar = app.title.empty() ? '#' : app.title[0];
+        char sectionLetter = std::isalpha(static_cast<unsigned char>(firstChar))
+            ? static_cast<char>(std::toupper(static_cast<unsigned char>(firstChar)))
+            : '#';
+        if (sectionLetter != currentLetter) {
+            currentLetter = sectionLetter;
+            allAppsList_.push_back(AllAppsListItem{
+                .isHeader = true,
+                .letter = currentLetter,
+                .appIndex = 0,
+                .height = 28
+            });
         }
+        allAppsList_.push_back(AllAppsListItem{
+            .isHeader = false,
+            .letter = currentLetter,
+            .appIndex = i,
+            .height = 42
+        });
+    }
+}
 
-        if (lowerTitle.find(lowerQuery) != std::string::npos ||
-            lowerId.find(lowerQuery) != std::string::npos ||
-            lowerExeName.find(lowerQuery) != std::string::npos) {
-            filteredApps_.push_back(app);
+void StartMenu::openContextMenu(Point pt, const ShellAppEntry& app) {
+    startContextMenu_.isOpen = true;
+    startContextMenu_.position = pt;
+    startContextMenu_.hoveredIndex = -1;
+    startContextMenu_.targetApp = app;
+    startContextMenu_.items.clear();
+
+    startContextMenu_.items.push_back(StartContextMenuItem{
+        .id = "open",
+        .label = "Open",
+        .iconId = IconId::MediaPlay
+    });
+
+    startContextMenu_.items.push_back(StartContextMenuItem{
+        .id = "run_admin",
+        .label = "Run as administrator",
+        .iconId = IconId::ShieldAdmin
+    });
+
+    startContextMenu_.items.push_back(StartContextMenuItem{
+        .id = "sep1",
+        .label = "",
+        .iconId = IconId::FileGeneric,
+        .isSeparator = true
+    });
+
+    const bool isTbPinned = isTaskbarPinned_ ? isTaskbarPinned_(app.id) : app.pinnedToTaskbar;
+    if (isTbPinned) {
+        startContextMenu_.items.push_back(StartContextMenuItem{
+            .id = "unpin_taskbar",
+            .label = "Unpin from taskbar",
+            .iconId = IconId::Delete
+        });
+    } else {
+        startContextMenu_.items.push_back(StartContextMenuItem{
+            .id = "pin_taskbar",
+            .label = "Pin to taskbar",
+            .iconId = IconId::StartPrism
+        });
+    }
+
+    if (app.pinnedToStart) {
+        startContextMenu_.items.push_back(StartContextMenuItem{
+            .id = "unpin_start",
+            .label = "Unpin from Start",
+            .iconId = IconId::Delete
+        });
+    } else {
+        startContextMenu_.items.push_back(StartContextMenuItem{
+            .id = "pin_start",
+            .label = "Pin to Start",
+            .iconId = IconId::StartPrism
+        });
+    }
+
+    const int32_t menuW = 200;
+    int32_t menuH = 12;
+    for (const auto& it : startContextMenu_.items) {
+        menuH += it.isSeparator ? 6 : 26;
+    }
+
+    startContextMenu_.bounds = Rect{pt.x, pt.y, menuW, menuH};
+}
+
+void StartMenu::closeContextMenu() noexcept {
+    startContextMenu_.isOpen = false;
+    startContextMenu_.hoveredIndex = -1;
+    startContextMenu_.targetApp = ShellAppEntry{};
+}
+
+void StartMenu::setAppPinnedToStart(std::string_view appId, bool pinned) {
+    for (auto& app : allApps_) {
+        if (app.id == appId) {
+            app.pinnedToStart = pinned;
+            break;
+        }
+    }
+    refreshFilter();
+}
+
+void StartMenu::renderContextMenu(Surface& surface) const {
+    if (!startContextMenu_.isOpen) return;
+
+    const auto& palette = ThemeManager::instance().palette();
+    surface.drawDropShadow(startContextMenu_.bounds, 14, 0.55f);
+    surface.applyAcrylicTint(startContextMenu_.bounds, palette.startMenuBg, 8);
+    surface.drawRoundedRect(startContextMenu_.bounds, 8, palette.startMenuBorder, false);
+
+    int32_t itemY = startContextMenu_.bounds.y + 6;
+    for (size_t i = 0; i < startContextMenu_.items.size(); ++i) {
+        auto& item = const_cast<StartContextMenuItem&>(startContextMenu_.items[i]);
+        if (item.isSeparator) {
+            item.bounds = Rect{startContextMenu_.bounds.x + 8, itemY + 2, startContextMenu_.bounds.width - 16, 1};
+            surface.fillRect(item.bounds, palette.startCardBorder);
+            itemY += 6;
+        } else {
+            item.bounds = Rect{startContextMenu_.bounds.x + 4, itemY, startContextMenu_.bounds.width - 8, 24};
+            const bool isHovered = (static_cast<int32_t>(i) == startContextMenu_.hoveredIndex);
+            if (isHovered) {
+                surface.drawRoundedRect(item.bounds, 4, palette.startCardHover, true);
+                surface.drawRoundedRect(item.bounds, 4, palette.accentColor, false);
+            }
+
+            IconRenderer::draw(surface, item.iconId, Rect{item.bounds.x + 6, item.bounds.y + 4, 16, 16},
+                               isHovered ? std::make_optional(palette.accentColor) : std::nullopt);
+
+            const Color txtCol = isHovered ? palette.textPrimary : Color::fromHex(0xCBD5E1);
+            surface.drawString(item.bounds.x + 28, item.bounds.y + 6, item.label, txtCol, 1);
+            itemY += 26;
         }
     }
 }
@@ -670,6 +818,20 @@ void StartMenu::onMouseMove(Point pt, Rect menuBounds) {
         isPowerButtonHovered_ = false;
         isUserButtonHovered_ = false;
         return;
+    }
+
+    // Check Start Context Menu if open
+    if (startContextMenu_.isOpen) {
+        startContextMenu_.hoveredIndex = -1;
+        if (startContextMenu_.bounds.contains(pt)) {
+            for (size_t i = 0; i < startContextMenu_.items.size(); ++i) {
+                if (startContextMenu_.items[i].bounds.contains(pt) && !startContextMenu_.items[i].isSeparator) {
+                    startContextMenu_.hoveredIndex = static_cast<int32_t>(i);
+                    break;
+                }
+            }
+            return;
+        }
     }
 
     // Check Power Flyout if open
@@ -748,33 +910,71 @@ void StartMenu::onMouseMove(Point pt, Rect menuBounds) {
             }
         }
     } else {
-        // All Apps vertical list with scrolling
+        // All Apps vertical list with letter headers and scrolling
         const int32_t listStartX = menuBounds.x + 20;
         const int32_t listStartY = menuBounds.y + 106;
         const int32_t footerY = menuBounds.bottom() - 56;
         const int32_t viewportH = (footerY - 10) - listStartY;
         const int32_t rowW = menuBounds.width - 56;
-        const int32_t rowH = 42;
-        const int32_t rowGap = 4;
-        const int32_t rowStride = rowH + rowGap;
 
         if (pt.x >= listStartX && pt.x <= listStartX + rowW && pt.y >= listStartY && pt.y <= listStartY + viewportH) {
-            for (size_t i = 0; i < filteredApps_.size(); ++i) {
-                const int32_t itemY = listStartY + static_cast<int32_t>(i) * rowStride - allAppsScrollY_;
-                if (itemY >= listStartY && (itemY + rowH) <= (listStartY + viewportH)) {
-                    Rect rowRect{listStartX, itemY, rowW, rowH};
+            int32_t curY = listStartY - allAppsScrollY_;
+            for (const auto& item : allAppsList_) {
+                const int32_t itemH = item.height;
+                if (!item.isHeader && curY >= listStartY && (curY + itemH) <= (listStartY + viewportH)) {
+                    Rect rowRect{listStartX, curY, rowW, itemH};
                     if (rowRect.contains(pt)) {
-                        hoveredAppIndex_ = static_cast<int32_t>(i);
+                        hoveredAppIndex_ = static_cast<int32_t>(item.appIndex);
                         break;
                     }
                 }
+                curY += itemH + 4;
             }
         }
     }
 }
 
 void StartMenu::onMouseDown(Point pt, MouseButton button, Rect menuBounds) {
-    if (!isOpen_ || button != MouseButton::Left) return;
+    if (!isOpen_) return;
+
+    // 0. Context menu handling
+    if (startContextMenu_.isOpen) {
+        if (startContextMenu_.bounds.contains(pt)) {
+            if (button == MouseButton::Left) {
+                for (const auto& item : startContextMenu_.items) {
+                    if (item.bounds.contains(pt) && !item.isSeparator) {
+                        const std::string action = item.id;
+                        const ShellAppEntry tApp = startContextMenu_.targetApp;
+                        closeContextMenu();
+                        if (contextMenuCallback_) {
+                            contextMenuCallback_(action, tApp);
+                        }
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+        closeContextMenu();
+    }
+
+    // 0b. Right-click context menu triggering
+    if (button == MouseButton::Right) {
+        if (viewMode_ == StartViewMode::Pinned) {
+            if (hoveredAppIndex_ >= 0 && hoveredAppIndex_ < static_cast<int32_t>(filteredApps_.size())) {
+                openContextMenu(pt, filteredApps_[static_cast<size_t>(hoveredAppIndex_)]);
+                return;
+            }
+        } else {
+            if (hoveredAppIndex_ >= 0 && hoveredAppIndex_ < static_cast<int32_t>(sortedAllApps_.size())) {
+                openContextMenu(pt, sortedAllApps_[static_cast<size_t>(hoveredAppIndex_)]);
+                return;
+            }
+        }
+        return;
+    }
+
+    if (button != MouseButton::Left) return;
 
     // 1. Power Flyout Click Handling
     if (isPowerFlyoutOpen_) {
@@ -885,9 +1085,9 @@ void StartMenu::onMouseDown(Point pt, MouseButton button, Rect menuBounds) {
         }
     } else {
         // All Apps List Row Click
-        if (hoveredAppIndex_ >= 0 && hoveredAppIndex_ < static_cast<int32_t>(filteredApps_.size())) {
+        if (hoveredAppIndex_ >= 0 && hoveredAppIndex_ < static_cast<int32_t>(sortedAllApps_.size())) {
             if (launchCallback_) {
-                launchCallback_(filteredApps_[static_cast<size_t>(hoveredAppIndex_)]);
+                launchCallback_(sortedAllApps_[static_cast<size_t>(hoveredAppIndex_)]);
             }
             close();
             return;
@@ -1001,6 +1201,10 @@ void StartMenu::render(Surface& surface, Rect menuBounds) {
     if (isUserFlyoutOpen_) {
         renderUserFlyout(surface, userFlyoutBounds(menuBounds));
     }
+    // 7. Context Menu (rendered on top of flyouts & cards)
+    if (startContextMenu_.isOpen) {
+        renderContextMenu(surface);
+    }
 }
 
 void StartMenu::renderPinnedView(Surface& surface, Rect menuBounds) {
@@ -1099,60 +1303,70 @@ void StartMenu::renderAllAppsView(Surface& surface, Rect menuBounds) {
     IconRenderer::draw(surface, IconId::NavBack, Rect{backBtn.x + 8, backBtn.y + 5, 14, 14}, palette.accentColor);
     surface.drawString(backBtn.x + 26, backBtn.y + 6, "Back", palette.accentColor, 1);
 
-    std::string countTitle = "ALL APPLICATIONS (" + std::to_string(filteredApps_.size()) + ")";
+    std::string countTitle = "ALL APPLICATIONS (" + std::to_string(sortedAllApps_.size()) + ")";
     surface.drawString(menuBounds.x + 24, menuBounds.y + 76, countTitle, palette.accentColor, 1);
     surface.fillRect(Rect{menuBounds.x + 24, menuBounds.y + 96, menuBounds.width - 48, 1}, palette.startCardBorder);
 
-    // Vertical List of Applications
+    // Vertical List of Applications with Alphabetical A-Z Section Headers
     const int32_t listStartX = menuBounds.x + 20;
     const int32_t listStartY = menuBounds.y + 106;
     const int32_t footerY = menuBounds.bottom() - 56;
     const int32_t viewportH = (footerY - 10) - listStartY;
     const int32_t rowW = menuBounds.width - 56; // Leave space for scrollbar
-    const int32_t rowH = 42;
-    const int32_t rowGap = 4;
-    const int32_t rowStride = rowH + rowGap;
 
-    const int32_t totalHeight = static_cast<int32_t>(filteredApps_.size()) * rowStride;
-    const int32_t visibleRows = viewportH / rowStride;
-    allAppsMaxScrollY_ = (filteredApps_.size() > static_cast<size_t>(visibleRows))
-        ? static_cast<int32_t>(filteredApps_.size() - visibleRows) * rowStride
-        : 0;
+    // Calculate total height of all headers and items
+    int32_t totalHeight = 0;
+    for (const auto& item : allAppsList_) {
+        totalHeight += item.height + 4;
+    }
+
+    allAppsMaxScrollY_ = std::max(0, totalHeight - viewportH);
     allAppsScrollY_ = std::clamp(allAppsScrollY_, 0, allAppsMaxScrollY_);
 
-    for (size_t i = 0; i < filteredApps_.size(); ++i) {
-        const int32_t itemY = listStartY + static_cast<int32_t>(i) * rowStride - allAppsScrollY_;
-        if (itemY < listStartY || (itemY + rowH) > (listStartY + viewportH)) {
-            continue;
+    int32_t curY = listStartY - allAppsScrollY_;
+    for (const auto& item : allAppsList_) {
+        const int32_t itemH = item.height;
+
+        if ((curY + itemH) >= listStartY && curY <= (listStartY + viewportH)) {
+            if (item.isHeader) {
+                // Alphabetical Section Header: [A], [B], [C] chip badge + subtle line divider
+                Rect badgeRect{listStartX + 2, curY + 2, 24, 24};
+                surface.drawRoundedRect(badgeRect, 4, palette.startCardBorder, false);
+                surface.drawString(badgeRect.x + 8, badgeRect.y + 5, std::string(1, item.letter), palette.accentColor, 1);
+
+                surface.fillRect(Rect{badgeRect.right() + 10, curY + 14, rowW - 36, 1}, palette.startCardBorder);
+            } else {
+                const auto& app = sortedAllApps_[item.appIndex];
+                Rect rowRect{listStartX, curY, rowW, itemH};
+
+                const bool isHovered = (static_cast<int32_t>(item.appIndex) == hoveredAppIndex_);
+                Color rowBg = isHovered ? palette.startCardHover : palette.startCardBg;
+                Color borderCol = isHovered ? palette.accentColor : palette.startCardBorder;
+
+                surface.drawRoundedRect(rowRect, 6, rowBg, true);
+                surface.drawRoundedRect(rowRect, 6, borderCol, false);
+
+                // Vector Icon
+                IconRenderer::draw(surface, IconRenderer::iconForAppId(app.id), Rect{rowRect.x + 10, rowRect.y + 9, 24, 24});
+
+                // App Title and Subtitle (Two-line layout)
+                surface.drawString(rowRect.x + 44, rowRect.y + 6, app.title, palette.textPrimary, 1);
+                std::string dispSub = app.subtitle.empty() ? app.executablePath : app.subtitle;
+                if (dispSub.size() > 30) dispSub = dispSub.substr(0, 28) + "..";
+                surface.drawString(rowRect.x + 44, rowRect.y + 22, dispSub, palette.textSecondary, 1);
+
+                // Category Tag on far right
+                const char* catStr = "Tool";
+                if (app.category == AppCategory::SystemTools) catStr = "System";
+                else if (app.category == AppCategory::Development) catStr = "Dev";
+                else if (app.category == AppCategory::Multimedia) catStr = "Media";
+                else if (app.category == AppCategory::Settings) catStr = "Config";
+                else if (app.category == AppCategory::Accessories) catStr = "Access";
+                surface.drawString(rowRect.right() - 56, rowRect.y + 14, catStr, palette.accentSecondary, 1);
+            }
         }
 
-        const auto& app = filteredApps_[i];
-        Rect rowRect{listStartX, itemY, rowW, rowH};
-
-        const bool isHovered = (static_cast<int32_t>(i) == hoveredAppIndex_);
-        Color rowBg = isHovered ? palette.startCardHover : palette.startCardBg;
-        Color borderCol = isHovered ? palette.accentColor : palette.startCardBorder;
-
-        surface.drawRoundedRect(rowRect, 6, rowBg, true);
-        surface.drawRoundedRect(rowRect, 6, borderCol, false);
-
-        // Vector Icon
-        IconRenderer::draw(surface, IconRenderer::iconForAppId(app.id), Rect{rowRect.x + 10, rowRect.y + 9, 24, 24});
-
-        // App Title and Subtitle
-        surface.drawString(rowRect.x + 44, rowRect.y + 8, app.title, palette.textPrimary, 1);
-        std::string dispSub = app.subtitle.empty() ? app.executablePath : app.subtitle;
-        if (dispSub.size() > 28) dispSub = dispSub.substr(0, 26) + "..";
-        surface.drawString(rowRect.x + 44, rowRect.y + 24, dispSub, palette.textSecondary, 1);
-
-        // Category Tag on far right
-        const char* catStr = "Tool";
-        if (app.category == AppCategory::SystemTools) catStr = "System";
-        else if (app.category == AppCategory::Development) catStr = "Dev";
-        else if (app.category == AppCategory::Multimedia) catStr = "Media";
-        else if (app.category == AppCategory::Settings) catStr = "Config";
-        else if (app.category == AppCategory::Accessories) catStr = "Access";
-        surface.drawString(rowRect.right() - 56, rowRect.y + 16, catStr, palette.accentSecondary, 1);
+        curY += itemH + 4;
     }
 
     // Scrollbar track and thumb

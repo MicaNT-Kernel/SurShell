@@ -48,11 +48,37 @@ struct RecommendedItem {
     IconId iconId{IconId::FileGeneric};
 };
 
+struct StartContextMenuItem {
+    std::string id{};
+    std::string label{};
+    IconId iconId{IconId::FileGeneric};
+    bool isSeparator{false};
+    Rect bounds{};
+};
+
+struct StartContextMenu {
+    bool isOpen{false};
+    Point position{0, 0};
+    std::vector<StartContextMenuItem> items{};
+    int32_t hoveredIndex{-1};
+    Rect bounds{};
+    ShellAppEntry targetApp{};
+};
+
+struct AllAppsListItem {
+    bool isHeader{false};
+    char letter{'A'};
+    size_t appIndex{0};
+    int32_t height{42};
+};
+
 class StartMenu {
 public:
     using LaunchCallback = std::function<void(const ShellAppEntry&)>;
     using PowerCallback = std::function<void(PowerAction)>;
     using OpenItemCallback = std::function<void(const std::string& path)>;
+    using StartContextMenuCallback = std::function<void(const std::string& actionId, const ShellAppEntry& app)>;
+    using TaskbarPinnedQuery = std::function<bool(std::string_view appId)>;
 
     StartMenu();
 
@@ -64,6 +90,8 @@ public:
     void setLaunchCallback(LaunchCallback cb) { launchCallback_ = std::move(cb); }
     void setPowerCallback(PowerCallback cb) { powerCallback_ = std::move(cb); }
     void setOpenItemCallback(OpenItemCallback cb) { openItemCallback_ = std::move(cb); }
+    void setContextMenuActionCallback(StartContextMenuCallback cb) { contextMenuCallback_ = std::move(cb); }
+    void setTaskbarPinnedQuery(TaskbarPinnedQuery q) { isTaskbarPinned_ = std::move(q); }
 
     [[nodiscard]] bool isOpen() const noexcept { return isOpen_; }
     void open() noexcept;
@@ -76,6 +104,7 @@ public:
 
     [[nodiscard]] Rect calculateBounds(uint32_t screenWidth, uint32_t screenHeight, int32_t taskbarHeight) const noexcept;
     [[nodiscard]] const std::vector<ShellAppEntry>& filteredApps() const noexcept { return filteredApps_; }
+    [[nodiscard]] const std::vector<ShellAppEntry>& sortedAllApps() const noexcept { return sortedAllApps_; }
     [[nodiscard]] const std::vector<RecommendedItem>& recommendedItems() const noexcept { return recommendedItems_; }
 
     [[nodiscard]] StartViewMode viewMode() const noexcept { return viewMode_; }
@@ -89,6 +118,12 @@ public:
     [[nodiscard]] bool isUserFlyoutOpen() const noexcept { return isUserFlyoutOpen_; }
     void setUserFlyoutOpen(bool open) noexcept { isUserFlyoutOpen_ = open; if (open) isPowerFlyoutOpen_ = false; }
     void toggleUserFlyout() noexcept { setUserFlyoutOpen(!isUserFlyoutOpen_); }
+
+    [[nodiscard]] const StartContextMenu& contextMenu() const noexcept { return startContextMenu_; }
+    void openContextMenu(Point pt, const ShellAppEntry& app);
+    void closeContextMenu() noexcept;
+    void renderContextMenu(Surface& surface) const;
+    void setAppPinnedToStart(std::string_view appId, bool pinned);
 
     void addRecommendedItem(RecommendedItem item);
 
@@ -115,6 +150,8 @@ private:
     std::string searchQuery_{};
     std::vector<ShellAppEntry> allApps_{};
     std::vector<ShellAppEntry> filteredApps_{};
+    std::vector<ShellAppEntry> sortedAllApps_{};
+    std::vector<AllAppsListItem> allAppsList_{};
     std::vector<RecommendedItem> recommendedItems_{};
     std::vector<PowerOptionItem> powerOptions_{};
 
@@ -132,6 +169,9 @@ private:
     LaunchCallback launchCallback_{};
     PowerCallback powerCallback_{};
     OpenItemCallback openItemCallback_{};
+    StartContextMenuCallback contextMenuCallback_{};
+    TaskbarPinnedQuery isTaskbarPinned_{};
+    StartContextMenu startContextMenu_{};
 
     void refreshFilter();
     void renderPinnedView(Surface& surface, Rect menuBounds);

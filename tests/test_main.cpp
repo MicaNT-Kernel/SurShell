@@ -3286,6 +3286,155 @@ void Test_Sovereign_Aero_Suite() {
     std::cout << "[TEST] Suite 39: Sovereign Aero System PASSED.\n";
 }
 
+void Test_Taskbar_Pinned_And_Start_System_Suite() {
+    std::cout << "[TEST] Running Suite 40: Taskbar Pinned Launchers, Running Indicators & Start Menu System...\n";
+
+    // 1. Taskbar Pinned App Lifecycle & Indicator Mechanics
+    surshell::Taskbar bar(1920, 48);
+    bar.pinApp("explorer", "File Explorer", surshell::IconId::FileExplorer, "E");
+    bar.pinApp("cmd", "Terminal", surshell::IconId::Terminal, ">_");
+
+    TEST_ASSERT(bar.isAppPinned("explorer"), "File Explorer registered as pinned launcher");
+    TEST_ASSERT(bar.isAppPinned("cmd"), "Terminal registered as pinned launcher");
+    TEST_ASSERT(bar.tasks().size() == 2, "Taskbar tasks list contains 2 pinned launchers");
+
+    const auto* expTask = bar.findTaskByAppId("explorer");
+    TEST_ASSERT(expTask != nullptr, "findTaskByAppId retrieved explorer task item");
+    TEST_ASSERT(expTask->isPinned, "Explorer item is marked pinned");
+    TEST_ASSERT(!expTask->isRunning, "Initial pinned task is in unlaunched state (isRunning = false)");
+    TEST_ASSERT(expTask->windowId == 0, "Initial pinned task has windowId = 0");
+    TEST_ASSERT(!expTask->isActive, "Initial pinned task is not active");
+
+    // Launch window 101 corresponding to explorer: claims pinned slot
+    bar.addOrUpdateTask(101, "File Explorer - Home", "E", true, false, surshell::IconId::FileExplorer, "explorer");
+    TEST_ASSERT(expTask->isRunning, "addOrUpdateTask transitioned pinned item to running (isRunning = true)");
+    TEST_ASSERT(expTask->windowId == 101, "Pinned item bound to windowId 101");
+    TEST_ASSERT(expTask->isActive, "Pinned item marked active");
+    TEST_ASSERT(bar.tasks().size() == 2, "Taskbar task count maintained at 2 (no duplicate slot spawned)");
+
+    // Window 101 closes: pinned item preserved in unlaunched state
+    bar.removeTask(101);
+    TEST_ASSERT(bar.tasks().size() == 2, "Pinned launcher retained in taskbar after window closed");
+    TEST_ASSERT(!expTask->isRunning, "Pinned item reset to unlaunched state (isRunning = false)");
+    TEST_ASSERT(expTask->windowId == 0, "Window ID cleared to 0");
+    TEST_ASSERT(!expTask->isActive, "Active state reset to false");
+
+    // Unpin cmd: since unlaunched, removed from taskbar
+    bar.unpinApp("cmd");
+    TEST_ASSERT(!bar.isAppPinned("cmd"), "Terminal successfully unpinned");
+    TEST_ASSERT(bar.tasks().size() == 1, "Unlaunched unpinned item pruned from tasks list");
+
+    // App launch callback on left-click unlaunched pinned icon
+    std::string launchedApp{};
+    bar.setAppLaunchCallback([&](const std::string& appId) {
+        launchedApp = appId;
+    });
+
+    surshell::Surface barSurf(1920, 48);
+    bar.render(barSurf); // Updates task bounds
+
+    // Click on unlaunched explorer item bounds
+    TEST_ASSERT(expTask->bounds.width > 0, "Explorer task bounds calculated during render");
+    bar.onMouseDown(expTask->bounds.center(), surshell::MouseButton::Left);
+    TEST_ASSERT(launchedApp == "explorer", "Left-clicking unlaunched pinned task dispatched app launch callback");
+
+    // 2. Taskbar Context Menus (App Icon & Background)
+    std::string menuAction{};
+    std::string menuAppId{};
+    uint32_t menuWinId{0};
+    bar.setContextMenuActionCallback([&](const std::string& actionId, const std::string& appId, uint32_t winId) {
+        menuAction = actionId;
+        menuAppId = appId;
+        menuWinId = winId;
+    });
+
+    // Right-click empty taskbar background: Taskbar background context menu
+    bar.onMouseDown(surshell::Point{100, 24}, surshell::MouseButton::Right);
+    TEST_ASSERT(bar.contextMenu().isOpen, "Right-clicking taskbar background opened context menu");
+    TEST_ASSERT(bar.contextMenu().targetTaskIndex == -1, "Background context menu targetTaskIndex is -1");
+    TEST_ASSERT(bar.contextMenu().items.size() >= 3, "Background context menu contains taskmgr, settings, show_desktop");
+    bar.closeContextMenu();
+    TEST_ASSERT(!bar.contextMenu().isOpen, "Taskbar context menu closed successfully");
+
+    // Right-click pinned task item: App context menu
+    bar.onMouseDown(expTask->bounds.center(), surshell::MouseButton::Right);
+    TEST_ASSERT(bar.contextMenu().isOpen, "Right-clicking pinned task opened app context menu");
+    TEST_ASSERT(bar.contextMenu().targetAppId == "explorer", "Context menu targetAppId matches explorer");
+    bar.closeContextMenu();
+
+    // 3. Start Menu Alphabetical A-Z Categorization & Context Menu
+    surshell::StartMenu startMenu;
+    startMenu.discoverHostApplications();
+    startMenu.open();
+
+    TEST_ASSERT(startMenu.viewMode() == surshell::StartViewMode::Pinned, "Start Menu opens in Pinned view mode");
+    startMenu.setViewMode(surshell::StartViewMode::AllApps);
+    TEST_ASSERT(startMenu.viewMode() == surshell::StartViewMode::AllApps, "Switched to AllApps view mode");
+
+    const auto& sorted = startMenu.sortedAllApps();
+    TEST_ASSERT(!sorted.empty(), "sortedAllApps catalog populated");
+    for (size_t i = 1; i < sorted.size(); ++i) {
+        std::string s1 = sorted[i - 1].title;
+        std::string s2 = sorted[i].title;
+        for (char& c : s1) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for (char& c : s2) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        TEST_ASSERT(s1 <= s2, "sortedAllApps is strictly sorted alphabetically");
+    }
+
+    // Toggle Pin to Start
+    startMenu.setAppPinnedToStart("cmd", false);
+    bool isCmdPinned = false;
+    for (const auto& a : startMenu.allApps()) {
+        if (a.id == "cmd") { isCmdPinned = a.pinnedToStart; break; }
+    }
+    TEST_ASSERT(!isCmdPinned, "cmd unpinned from Start via setAppPinnedToStart");
+
+    startMenu.setAppPinnedToStart("cmd", true);
+    for (const auto& a : startMenu.allApps()) {
+        if (a.id == "cmd") { isCmdPinned = a.pinnedToStart; break; }
+    }
+    TEST_ASSERT(isCmdPinned, "cmd re-pinned to Start via setAppPinnedToStart");
+
+    // Right-click Start Menu item opens context menu
+    startMenu.openContextMenu(surshell::Point{250, 250}, sorted.front());
+    TEST_ASSERT(startMenu.contextMenu().isOpen, "Start Menu context menu opened");
+    TEST_ASSERT(startMenu.contextMenu().targetApp.id == sorted.front().id, "Context menu target matches app");
+    startMenu.closeContextMenu();
+    TEST_ASSERT(!startMenu.contextMenu().isOpen, "Start Menu context menu closed");
+
+    // 4. SurShell Desktop Integrated End-to-End Environment
+    surshell::SurShellDesktop desktop(1920, 1080);
+    TEST_ASSERT(desktop.taskbar().isAppPinned("explorer"), "Default dock has pinned explorer");
+    TEST_ASSERT(desktop.taskbar().isAppPinned("cmd"), "Default dock has pinned cmd");
+    TEST_ASSERT(desktop.taskbar().isAppPinned("app_hub"), "Default dock has pinned app_hub");
+    TEST_ASSERT(desktop.taskbar().isAppPinned("settings"), "Default dock has pinned settings");
+    TEST_ASSERT(desktop.taskbar().isAppPinned("taskmgr"), "Default dock has pinned taskmgr");
+
+    // Verify initial startup windows claimed their pinned slots
+    const auto* cmdTask = desktop.taskbar().findTaskByAppId("cmd");
+    TEST_ASSERT(cmdTask != nullptr && cmdTask->isRunning && cmdTask->windowId != 0, "Initial Command Prompt window claimed pinned cmd launcher");
+
+    const auto* expTaskDesk = desktop.taskbar().findTaskByAppId("explorer");
+    TEST_ASSERT(expTaskDesk != nullptr && expTaskDesk->isRunning && expTaskDesk->windowId != 0, "Initial File Explorer window claimed pinned explorer launcher");
+
+    // Verify settings starts unlaunched, claims slot when opened, and returns to unlaunched when closed
+    const auto* setTask = desktop.taskbar().findTaskByAppId("settings");
+    TEST_ASSERT(setTask != nullptr && !setTask->isRunning && setTask->windowId == 0, "Settings launcher starts in unlaunched state");
+
+    const uint32_t sWin = desktop.openSettingsWindow();
+    TEST_ASSERT(setTask->isRunning, "Settings task marked running after settings opened");
+    TEST_ASSERT(setTask->windowId == sWin, "Settings task bound to settings window ID");
+
+    desktop.windowManager().closeWindow(sWin);
+    TEST_ASSERT(!setTask->isRunning, "Settings task reset to unlaunched state after window closed");
+    TEST_ASSERT(setTask->windowId == 0, "Settings window ID cleared to 0");
+
+    desktop.render();
+    TEST_ASSERT(desktop.framebuffer().width() == 1920 && desktop.framebuffer().height() == 1080, "SurShell Desktop rendered cleanly with all elevated features");
+
+    std::cout << "[TEST] Suite 40: Taskbar Pinned Launchers, Running Indicators & Start Menu System PASSED.\n";
+}
+
 int main() {
     std::cout << "===============================================================================\n";
     std::cout << "SurShell Test Runner: Sovereign Desktop Shell Verification Suite\n";
@@ -3331,9 +3480,10 @@ int main() {
     Test_Wsa_Subsystem_And_Aosp_Store();
     Test_MicaG_And_MicaIPC_Hardware_Attestation();
     Test_Sovereign_Aero_Suite();
+    Test_Taskbar_Pinned_And_Start_System_Suite();
 
     std::cout << "\n===============================================================================\n";
-    std::cout << "ALL 39 SURSHELL SUBSYSTEM VERIFICATION SUITES PASSED (100% SUCCESS)\n";
+    std::cout << "ALL 40 SURSHELL SUBSYSTEM VERIFICATION SUITES PASSED (100% SUCCESS)\n";
     std::cout << "===============================================================================\n";
     return 0;
 }

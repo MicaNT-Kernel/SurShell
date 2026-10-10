@@ -91,7 +91,213 @@ void Taskbar::recalculateLayout() {
     }
 }
 
-void Taskbar::addOrUpdateTask(uint32_t windowId, std::string title, std::string glyph, bool active, bool minimized, std::optional<IconId> iconId) {
+void Taskbar::pinApp(std::string appId, std::string title, IconId iconId, std::string glyph) {
+    for (auto& task : tasks_) {
+        if (task.appId == appId) {
+            task.isPinned = true;
+            if (task.title.empty()) task.title = std::move(title);
+            task.iconId = iconId;
+            if (!glyph.empty()) task.iconGlyph = std::move(glyph);
+            recalculateLayout();
+            return;
+        }
+    }
+
+    tasks_.push_back(TaskItem{
+        .appId = std::move(appId),
+        .windowId = 0,
+        .title = std::move(title),
+        .iconGlyph = std::move(glyph),
+        .iconId = iconId,
+        .isPinned = true,
+        .isRunning = false,
+        .isActive = false,
+        .isMinimized = false,
+        .bounds = Rect{0, 0, 0, 0}
+    });
+
+    recalculateLayout();
+}
+
+void Taskbar::unpinApp(std::string_view appId) {
+    for (auto it = tasks_.begin(); it != tasks_.end(); ++it) {
+        if (it->appId == appId) {
+            if (it->isRunning && it->windowId != 0) {
+                it->isPinned = false;
+            } else {
+                tasks_.erase(it);
+            }
+            recalculateLayout();
+            return;
+        }
+    }
+}
+
+bool Taskbar::isAppPinned(std::string_view appId) const noexcept {
+    for (const auto& task : tasks_) {
+        if (task.appId == appId && task.isPinned) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const TaskItem* Taskbar::findTaskByAppId(std::string_view appId) const noexcept {
+    for (const auto& task : tasks_) {
+        if (task.appId == appId) {
+            return &task;
+        }
+    }
+    return nullptr;
+}
+
+const TaskItem* Taskbar::findTaskByWindowId(uint32_t windowId) const noexcept {
+    for (const auto& task : tasks_) {
+        if (task.windowId == windowId && windowId != 0) {
+            return &task;
+        }
+    }
+    return nullptr;
+}
+
+void Taskbar::openContextMenu(Point pt, int32_t taskIndex) {
+    contextMenu_.isOpen = true;
+    contextMenu_.position = pt;
+    contextMenu_.hoveredIndex = -1;
+    contextMenu_.targetTaskIndex = taskIndex;
+    contextMenu_.items.clear();
+
+    if (taskIndex >= 0 && taskIndex < static_cast<int32_t>(tasks_.size())) {
+        const auto& task = tasks_[static_cast<size_t>(taskIndex)];
+        contextMenu_.targetAppId = task.appId;
+        contextMenu_.targetWindowId = task.windowId;
+
+        contextMenu_.items.push_back(TaskbarContextMenuItem{
+            .id = "new_window",
+            .label = "New Window",
+            .iconId = IconId::MediaPlay
+        });
+
+        contextMenu_.items.push_back(TaskbarContextMenuItem{
+            .id = "sep1",
+            .label = "",
+            .iconId = IconId::FileGeneric,
+            .isSeparator = true
+        });
+
+        if (task.isPinned) {
+            contextMenu_.items.push_back(TaskbarContextMenuItem{
+                .id = "unpin",
+                .label = "Unpin from taskbar",
+                .iconId = IconId::Delete
+            });
+        } else {
+            contextMenu_.items.push_back(TaskbarContextMenuItem{
+                .id = "pin",
+                .label = "Pin to taskbar",
+                .iconId = IconId::StartPrism
+            });
+        }
+
+        if (task.isRunning && task.windowId != 0) {
+            contextMenu_.items.push_back(TaskbarContextMenuItem{
+                .id = "sep2",
+                .label = "",
+                .iconId = IconId::FileGeneric,
+                .isSeparator = true
+            });
+            contextMenu_.items.push_back(TaskbarContextMenuItem{
+                .id = "close_window",
+                .label = "Close window",
+                .iconId = IconId::Delete
+            });
+        }
+    } else {
+        contextMenu_.targetAppId.clear();
+        contextMenu_.targetWindowId = 0;
+
+        contextMenu_.items.push_back(TaskbarContextMenuItem{
+            .id = "taskmgr",
+            .label = "Task Manager",
+            .iconId = IconId::TaskManager
+        });
+        contextMenu_.items.push_back(TaskbarContextMenuItem{
+            .id = "settings",
+            .label = "Taskbar Settings",
+            .iconId = IconId::Settings
+        });
+        contextMenu_.items.push_back(TaskbarContextMenuItem{
+            .id = "sep1",
+            .label = "",
+            .iconId = IconId::FileGeneric,
+            .isSeparator = true
+        });
+        contextMenu_.items.push_back(TaskbarContextMenuItem{
+            .id = "show_desktop",
+            .label = "Show Desktop",
+            .iconId = IconId::Desktop
+        });
+    }
+
+    const int32_t menuW = 180;
+    int32_t menuH = 12;
+    for (const auto& it : contextMenu_.items) {
+        menuH += it.isSeparator ? 6 : 26;
+    }
+
+    int32_t mx = pt.x;
+    int32_t my = pt.y - menuH - 4;
+    if (mx + menuW > static_cast<int32_t>(screenWidth_) - 8) {
+        mx = static_cast<int32_t>(screenWidth_) - menuW - 8;
+    }
+    if (mx < 8) mx = 8;
+    if (my < 8) my = 8;
+
+    contextMenu_.bounds = Rect{mx, my, menuW, menuH};
+}
+
+void Taskbar::closeContextMenu() noexcept {
+    contextMenu_.isOpen = false;
+    contextMenu_.hoveredIndex = -1;
+    contextMenu_.targetTaskIndex = -1;
+    contextMenu_.targetAppId.clear();
+    contextMenu_.targetWindowId = 0;
+}
+
+void Taskbar::renderContextMenu(Surface& surface) const {
+    if (!contextMenu_.isOpen) return;
+
+    const auto& palette = ThemeManager::instance().palette();
+    surface.drawDropShadow(contextMenu_.bounds, 12, 0.50f);
+    surface.applyAcrylicTint(contextMenu_.bounds, palette.taskbarIslandBg, 8);
+    surface.drawRoundedRect(contextMenu_.bounds, 8, palette.taskbarIslandBorder, false);
+
+    int32_t itemY = contextMenu_.bounds.y + 6;
+    for (size_t i = 0; i < contextMenu_.items.size(); ++i) {
+        auto& item = const_cast<TaskbarContextMenuItem&>(contextMenu_.items[i]);
+        if (item.isSeparator) {
+            item.bounds = Rect{contextMenu_.bounds.x + 8, itemY + 2, contextMenu_.bounds.width - 16, 1};
+            surface.fillRect(item.bounds, palette.startCardBorder);
+            itemY += 6;
+        } else {
+            item.bounds = Rect{contextMenu_.bounds.x + 4, itemY, contextMenu_.bounds.width - 8, 24};
+            const bool isHovered = (static_cast<int32_t>(i) == contextMenu_.hoveredIndex);
+            if (isHovered) {
+                surface.drawRoundedRect(item.bounds, 4, palette.taskbarItemHover, true);
+                surface.drawRoundedRect(item.bounds, 4, palette.accentColor, false);
+            }
+
+            IconRenderer::draw(surface, item.iconId, Rect{item.bounds.x + 6, item.bounds.y + 4, 16, 16},
+                               isHovered ? std::make_optional(palette.accentColor) : std::nullopt);
+
+            const Color txtCol = isHovered ? palette.textPrimary : Color::fromHex(0xCBD5E1);
+            surface.drawString(item.bounds.x + 28, item.bounds.y + 6, item.label, txtCol, 1);
+            itemY += 26;
+        }
+    }
+}
+
+void Taskbar::addOrUpdateTask(uint32_t windowId, std::string title, std::string glyph, bool active, bool minimized, std::optional<IconId> iconId, std::optional<std::string> appId) {
     IconId resolvedIcon = iconId.value_or(IconId::Terminal);
     if (!iconId) {
         if (glyph == "[E]") resolvedIcon = IconId::FileExplorer;
@@ -104,23 +310,66 @@ void Taskbar::addOrUpdateTask(uint32_t windowId, std::string title, std::string 
         else resolvedIcon = IconId::FileGeneric;
     }
 
+    std::string resolvedAppId = appId.value_or("");
+    if (resolvedAppId.empty()) {
+        if (resolvedIcon == IconId::FileExplorer || glyph == "[E]" || title.find("File Explorer") != std::string::npos) {
+            resolvedAppId = "explorer";
+        } else if (resolvedIcon == IconId::Terminal || glyph == ">_" || title.find("Command Prompt") != std::string::npos) {
+            resolvedAppId = "cmd";
+        } else if (resolvedIcon == IconId::TaskManager || glyph == "[T]" || title.find("Task Manager") != std::string::npos) {
+            resolvedAppId = "taskmgr";
+        } else if (resolvedIcon == IconId::Settings || glyph == "[*]" || title.find("Settings") != std::string::npos) {
+            resolvedAppId = "settings";
+        } else if (resolvedIcon == IconId::AppHub || glyph == "[HUB]" || title.find("App Hub") != std::string::npos) {
+            resolvedAppId = "app_hub";
+        } else if (resolvedIcon == IconId::SentinelSec || glyph == "[S]" || title.find("Sentinel") != std::string::npos) {
+            resolvedAppId = "sentinel";
+        }
+    }
+
+    // 1. Check if windowId is already tracked
     for (auto& task : tasks_) {
-        if (task.windowId == windowId) {
+        if (task.windowId == windowId && windowId != 0) {
             task.title = std::move(title);
             task.iconGlyph = std::move(glyph);
             task.iconId = resolvedIcon;
             task.isActive = active;
             task.isMinimized = minimized;
+            task.isRunning = true;
+            if (task.appId.empty() && !resolvedAppId.empty()) {
+                task.appId = resolvedAppId;
+            }
             recalculateLayout();
             return;
         }
     }
 
+    // 2. Check if an unlaunched pinned task matches resolvedAppId
+    if (!resolvedAppId.empty()) {
+        for (auto& task : tasks_) {
+            if (task.isPinned && !task.isRunning && task.appId == resolvedAppId) {
+                task.windowId = windowId;
+                task.title = std::move(title);
+                task.iconGlyph = std::move(glyph);
+                task.iconId = resolvedIcon;
+                task.isActive = active;
+                task.isMinimized = minimized;
+                task.isRunning = true;
+                recalculateLayout();
+                return;
+            }
+        }
+    }
+
+    // 3. Otherwise add as a new running task
     tasks_.push_back(TaskItem{
+        .appId = resolvedAppId,
         .windowId = windowId,
         .title = std::move(title),
         .iconGlyph = std::move(glyph),
         .iconId = resolvedIcon,
+        .isPinned = false,
+        .isRunning = true,
         .isActive = active,
         .isMinimized = minimized,
         .bounds = Rect{0, 0, 0, 0}
@@ -130,13 +379,25 @@ void Taskbar::addOrUpdateTask(uint32_t windowId, std::string title, std::string 
 }
 
 void Taskbar::removeTask(uint32_t windowId) {
-    std::erase_if(tasks_, [&](const TaskItem& t) { return t.windowId == windowId; });
+    for (auto it = tasks_.begin(); it != tasks_.end(); ++it) {
+        if (it->windowId == windowId && windowId != 0) {
+            if (it->isPinned) {
+                it->windowId = 0;
+                it->isRunning = false;
+                it->isActive = false;
+                it->isMinimized = false;
+            } else {
+                tasks_.erase(it);
+            }
+            break;
+        }
+    }
     recalculateLayout();
 }
 
 void Taskbar::setActiveTask(uint32_t windowId) {
     for (auto& task : tasks_) {
-        task.isActive = (task.windowId == windowId);
+        task.isActive = (task.windowId != 0 && task.windowId == windowId);
     }
 }
 
@@ -161,9 +422,24 @@ Rect Taskbar::hoverPreviewCloseButtonBounds(uint32_t windowId) const noexcept {
 }
 
 void Taskbar::onMouseMove(Point pt) {
+    currentMousePos_ = pt;
     isStartButtonHovered_ = startButtonBounds_.contains(pt);
     isSearchHovered_ = searchButtonBounds_.contains(pt);
     isTaskViewHovered_ = taskViewButtonBounds_.contains(pt);
+
+    // Hit test context menu if open
+    if (contextMenu_.isOpen) {
+        contextMenu_.hoveredIndex = -1;
+        if (contextMenu_.bounds.contains(pt)) {
+            for (size_t i = 0; i < contextMenu_.items.size(); ++i) {
+                if (contextMenu_.items[i].bounds.contains(pt) && !contextMenu_.items[i].isSeparator) {
+                    contextMenu_.hoveredIndex = static_cast<int32_t>(i);
+                    break;
+                }
+            }
+            return;
+        }
+    }
 
     // Keep preview open if mouse navigates into the floating preview card
     if (hoveredTaskWindowId_ >= 0) {
@@ -177,7 +453,9 @@ void Taskbar::onMouseMove(Point pt) {
     hoveredTaskWindowId_ = -1;
     for (const auto& task : tasks_) {
         if (task.bounds.contains(pt)) {
-            hoveredTaskWindowId_ = static_cast<int32_t>(task.windowId);
+            if (task.isRunning && task.windowId != 0) {
+                hoveredTaskWindowId_ = static_cast<int32_t>(task.windowId);
+            }
             break;
         }
     }
@@ -186,6 +464,43 @@ void Taskbar::onMouseMove(Point pt) {
 }
 
 void Taskbar::onMouseDown(Point pt, MouseButton button) {
+    // 1. Context menu handling
+    if (contextMenu_.isOpen) {
+        if (contextMenu_.bounds.contains(pt)) {
+            if (button == MouseButton::Left) {
+                for (const auto& item : contextMenu_.items) {
+                    if (item.bounds.contains(pt) && !item.isSeparator) {
+                        const std::string action = item.id;
+                        const std::string tApp = contextMenu_.targetAppId;
+                        const uint32_t tWin = contextMenu_.targetWindowId;
+                        closeContextMenu();
+                        if (contextMenuActionCallback_) {
+                            contextMenuActionCallback_(action, tApp, tWin);
+                        }
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+        closeContextMenu();
+    }
+
+    // 2. Right-Click handling
+    if (button == MouseButton::Right) {
+        for (size_t i = 0; i < tasks_.size(); ++i) {
+            if (tasks_[i].bounds.contains(pt)) {
+                openContextMenu(pt, static_cast<int32_t>(i));
+                return;
+            }
+        }
+        if (bounds().contains(pt) || appIslandBounds_.contains(pt) || trayIslandBounds_.contains(pt)) {
+            openContextMenu(pt, -1);
+            return;
+        }
+        return;
+    }
+
     if (button != MouseButton::Left) return;
 
     if (hoveredTaskWindowId_ >= 0) {
@@ -231,8 +546,14 @@ void Taskbar::onMouseDown(Point pt, MouseButton button) {
 
     for (const auto& task : tasks_) {
         if (task.bounds.contains(pt)) {
-            if (taskClickCallback_) {
-                taskClickCallback_(task.windowId);
+            if (task.isRunning && task.windowId != 0) {
+                if (taskClickCallback_) {
+                    taskClickCallback_(task.windowId);
+                }
+            } else if (task.isPinned && !task.isRunning) {
+                if (appLaunchCallback_) {
+                    appLaunchCallback_(task.appId);
+                }
             }
             return;
         }
@@ -312,14 +633,14 @@ void Taskbar::render(Surface& surface) {
         surface.drawRoundedRect(Rect{tvCenterX - 7, tvCenterY - 6, 11, 9}, 2, palette.textSecondary, false);
         surface.drawRoundedRect(Rect{tvCenterX - 3, tvCenterY - 3, 11, 9}, 2, palette.accentColor, false);
 
-        // 2. Running Task Items (Modern Centered Pill Icons)
+        // 2. Running & Pinned Task Items (Modern Centered Pill Icons)
         for (const auto& task : tasks_) {
             if (task.bounds.empty()) continue;
 
             Color itemBg = palette.taskbarItemBg;
             if (task.isActive) {
                 itemBg = palette.taskbarItemActive;
-            } else if (static_cast<int32_t>(task.windowId) == hoveredTaskWindowId_) {
+            } else if (task.bounds.contains(currentMousePos_) || static_cast<int32_t>(task.windowId) == hoveredTaskWindowId_) {
                 itemBg = palette.taskbarItemHover;
             }
 
@@ -329,13 +650,18 @@ void Taskbar::render(Surface& surface) {
             const Rect iconRect{task.bounds.x + (task.bounds.width - 24) / 2, task.bounds.y + (task.bounds.height - 24) / 2, 24, 24};
             IconRenderer::draw(surface, task.iconId, iconRect);
 
-            // Active underline indicator
-            if (task.isActive) {
-                Rect indicator{task.bounds.x + 12, task.bounds.bottom() - 3, task.bounds.width - 24, 2};
-                surface.drawRoundedRect(indicator, 1, palette.taskbarItemIndicator, true);
-            } else if (!task.isMinimized) {
-                Rect indicator{task.bounds.x + (task.bounds.width / 2) - 3, task.bounds.bottom() - 3, 6, 2};
-                surface.drawRoundedRect(indicator, 1, palette.textSecondary, true);
+            // Active / Running underline indicator
+            if (task.isRunning) {
+                if (task.isActive) {
+                    Rect indicator{task.bounds.x + 10, task.bounds.bottom() - 3, task.bounds.width - 20, 2};
+                    surface.drawRoundedRect(indicator, 1, palette.taskbarItemIndicator, true);
+                } else if (!task.isMinimized) {
+                    Rect indicator{task.bounds.x + (task.bounds.width / 2) - 3, task.bounds.bottom() - 3, 6, 2};
+                    surface.drawRoundedRect(indicator, 1, palette.textSecondary, true);
+                } else {
+                    Rect indicator{task.bounds.x + (task.bounds.width / 2) - 2, task.bounds.bottom() - 3, 4, 2};
+                    surface.drawRoundedRect(indicator, 1, palette.textSecondary, true);
+                }
             }
         }
 
@@ -376,16 +702,20 @@ void Taskbar::render(Surface& surface) {
 
         for (const auto& task : tasks_) {
             if (task.bounds.empty()) continue;
-            Color itemBg = task.isActive ? palette.taskbarItemActive : (static_cast<int32_t>(task.windowId) == hoveredTaskWindowId_ ? palette.taskbarItemHover : palette.taskbarItemBg);
+            Color itemBg = task.isActive ? palette.taskbarItemActive : ((task.bounds.contains(currentMousePos_) || static_cast<int32_t>(task.windowId) == hoveredTaskWindowId_) ? palette.taskbarItemHover : palette.taskbarItemBg);
             surface.drawRoundedRect(task.bounds, 6, itemBg, true);
             IconRenderer::draw(surface, task.iconId, Point{task.bounds.x + 8, task.bounds.y + (task.bounds.height - 18) / 2}, 18);
 
-            std::string dispTitle = task.title;
+            std::string dispTitle = task.title.empty() ? task.appId : task.title;
             if (dispTitle.size() > 14) dispTitle = dispTitle.substr(0, 12) + "..";
             surface.drawString(task.bounds.x + 32, task.bounds.y + 12, dispTitle, palette.textPrimary, 1);
 
-            if (task.isActive) {
-                surface.fillRect(Rect{task.bounds.x + 16, task.bounds.bottom() - 3, task.bounds.width - 32, 2}, palette.taskbarItemIndicator);
+            if (task.isRunning) {
+                if (task.isActive) {
+                    surface.fillRect(Rect{task.bounds.x + 16, task.bounds.bottom() - 3, task.bounds.width - 32, 2}, palette.taskbarItemIndicator);
+                } else {
+                    surface.fillRect(Rect{task.bounds.x + (task.bounds.width / 2) - 3, task.bounds.bottom() - 3, 6, 2}, palette.textSecondary);
+                }
             }
         }
 
@@ -397,6 +727,11 @@ void Taskbar::render(Surface& surface) {
     // 4. Render Live Hover Preview Card if hovering a task
     if (hoveredTaskWindowId_ >= 0) {
         renderHoverPreview(surface);
+    }
+
+    // 5. Render Context Menu if open
+    if (contextMenu_.isOpen) {
+        renderContextMenu(surface);
     }
 }
 
