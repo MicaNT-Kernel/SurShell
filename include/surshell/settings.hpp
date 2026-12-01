@@ -177,7 +177,6 @@ private:
     SettingsCategory activeCategory_{SettingsCategory::System};
     int32_t hoveredCategory_{-1};
     int32_t scrollY_{0};
-    int32_t maxScrollY_{0};
 
     // State storage
     ThemeMode currentThemeMode_{ThemeMode::Dark};

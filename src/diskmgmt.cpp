@@ -520,7 +520,6 @@ void DiskManagementContent::render(Surface& clientSurface) {
         // Calculate layout widths
         const int32_t minBoxW = 75;
         int32_t remainingW = stripW;
-        uint64_t unassignedMb = disk.totalMb;
 
         for (size_t pi = 0; pi < numParts; ++pi) {
             auto& part = disk.partitions[pi];

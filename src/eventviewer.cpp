@@ -220,8 +220,13 @@ void EventViewerContent::scanLog(const std::string& logName) {
                                               &minBytesNeeded)) {
             if (bytesRead == 0) break;
             DWORD offset = 0;
-            while (offset < bytesRead && count < MAX_SCAN) {
+            while (offset < bytesRead && (bytesRead - offset) >= sizeof(EVENTLOGRECORD) && count < MAX_SCAN) {
                 auto* pRecord = reinterpret_cast<const EVENTLOGRECORD*>(buffer.data() + offset);
+                if (pRecord->Length < sizeof(EVENTLOGRECORD) || pRecord->Length > (bytesRead - offset)) {
+                    break;
+                }
+                const DWORD recEnd = offset + pRecord->Length;
+
                 EventRecord ev;
                 ev.recordNumber = pRecord->RecordNumber;
                 ev.eventId = pRecord->EventID & 0xFFFF;
@@ -239,7 +244,7 @@ void EventViewerContent::scanLog(const std::string& logName) {
 
                 // Time String
                 const time_t t = static_cast<time_t>(pRecord->TimeGenerated);
-                struct tm tmVal;
+                struct tm tmVal{};
 #if defined(_WIN32)
                 localtime_s(&tmVal, &t);
 #else
@@ -251,19 +256,33 @@ void EventViewerContent::scanLog(const std::string& logName) {
                          tmVal.tm_hour, tmVal.tm_min, tmVal.tm_sec);
                 ev.timeGenerated = timeBuf;
 
-                // SourceName and ComputerName strings directly following EVENTLOGRECORD
-                const char* pSource = reinterpret_cast<const char*>(buffer.data() + offset + sizeof(EVENTLOGRECORD));
-                ev.source = pSource ? pSource : "System";
-                const char* pComputer = pSource + strlen(pSource) + 1;
-                ev.computer = pComputer ? pComputer : "SUR-SERVER25";
+                // SourceName and ComputerName strings directly following EVENTLOGRECORD (bounds-checked)
+                DWORD cursor = offset + sizeof(EVENTLOGRECORD);
+                if (cursor < recEnd) {
+                    const char* pSource = reinterpret_cast<const char*>(buffer.data() + cursor);
+                    const size_t srcLen = strnlen(pSource, recEnd - cursor);
+                    ev.source = (srcLen > 0) ? std::string(pSource, srcLen) : "System";
+                    cursor += static_cast<DWORD>(srcLen + 1);
+                } else {
+                    ev.source = "System";
+                }
+                if (cursor < recEnd) {
+                    const char* pComputer = reinterpret_cast<const char*>(buffer.data() + cursor);
+                    const size_t compLen = strnlen(pComputer, recEnd - cursor);
+                    ev.computer = (compLen > 0) ? std::string(pComputer, compLen) : "SUR-SERVER25";
+                } else {
+                    ev.computer = "SUR-SERVER25";
+                }
 
-                // Extraction of substitution strings
-                if (pRecord->NumStrings > 0 && pRecord->StringOffset > 0 && pRecord->StringOffset < pRecord->Length) {
-                    const char* pStr = reinterpret_cast<const char*>(buffer.data() + offset + pRecord->StringOffset);
-                    for (WORD s = 0; s < pRecord->NumStrings; ++s) {
-                        std::string val = pStr ? pStr : "";
-                        ev.rawStrings.push_back(val);
-                        if (pStr) pStr += strlen(pStr) + 1;
+                // Extraction of substitution strings (bounds-checked within record)
+                if (pRecord->NumStrings > 0 && pRecord->StringOffset >= sizeof(EVENTLOGRECORD) && pRecord->StringOffset < pRecord->Length) {
+                    DWORD strCur = offset + pRecord->StringOffset;
+                    for (WORD s = 0; s < pRecord->NumStrings && strCur < recEnd; ++s) {
+                        const char* pStr = reinterpret_cast<const char*>(buffer.data() + strCur);
+                        const size_t sLen = strnlen(pStr, recEnd - strCur);
+                        ev.rawStrings.emplace_back(pStr, sLen);
+                        if (sLen >= static_cast<size_t>(recEnd - strCur)) break;
+                        strCur += static_cast<DWORD>(sLen + 1);
                     }
                 }
 

@@ -115,12 +115,12 @@ constexpr uint8_t FONT_8X8[95][8] = {
 } // anonymous namespace
 
 Surface::Surface(uint32_t width, uint32_t height, Color fill)
-    : width_(width), height_(height), pixels_(width * height, fill.toBgra()) {}
+    : width_(width), height_(height), pixels_(static_cast<size_t>(width) * static_cast<size_t>(height), fill.toBgra()) {}
 
 void Surface::resize(uint32_t width, uint32_t height, Color fill) {
     width_ = width;
     height_ = height;
-    pixels_.assign(width * height, fill.toBgra());
+    pixels_.assign(static_cast<size_t>(width) * static_cast<size_t>(height), fill.toBgra());
 }
 
 void Surface::clear(Color color) noexcept {
@@ -449,6 +449,7 @@ void Surface::blitScaled(const Surface& src, Rect srcRect, Rect dstRect, uint8_t
 }
 
 void Surface::drawChar(int32_t x, int32_t y, char c, Color color, int32_t scale) noexcept {
+    if (scale <= 0) return;
     if (c < 32 || c > 126) c = '?';
     const uint8_t* glyph = FONT_8X8[c - 32];
 
@@ -482,6 +483,7 @@ void Surface::drawString(int32_t x, int32_t y, std::string_view text, Color colo
 }
 
 bool Surface::exportBmp(const std::string& filepath) const {
+    if (width_ == 0 || height_ == 0 || pixels_.empty()) return false;
     std::ofstream out(filepath, std::ios::binary);
     if (!out.is_open()) return false;
 
@@ -556,10 +558,10 @@ std::optional<Surface> Surface::loadBmp(const std::string& filepath) {
 
     const int32_t rawW = infoHeader.biWidth;
     const int32_t rawH = infoHeader.biHeight;
-    if (rawW <= 0 || rawH == 0 || rawW > 8192 || std::abs(rawH) > 8192) return std::nullopt;
+    if (rawW <= 0 || rawH == 0 || rawW > 8192 || rawH < -8192 || rawH > 8192) return std::nullopt;
 
     const uint32_t w = static_cast<uint32_t>(rawW);
-    const uint32_t h = static_cast<uint32_t>(std::abs(rawH));
+    const uint32_t h = static_cast<uint32_t>(rawH < 0 ? -rawH : rawH);
     const bool isTopDown = (rawH < 0);
 
     if (infoHeader.biBitCount != 24 && infoHeader.biBitCount != 32) return std::nullopt;

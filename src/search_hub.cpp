@@ -114,6 +114,7 @@ void SearchHub::executeSelected(bool asAdmin) {
 }
 
 void SearchHub::render(Surface& s, int32_t screenW, int32_t screenH) {
+    (void)screenH;
     if (!visible_) return;
 
     const int32_t hubW = 700;

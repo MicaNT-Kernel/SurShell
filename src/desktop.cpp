@@ -46,23 +46,27 @@ void DesktopManager::discoverHostDesktop() {
     std::vector<std::filesystem::directory_entry> shortcutsAndDirs;
     std::vector<std::filesystem::directory_entry> otherFiles;
 
-    for (const auto& dp : desktopPaths) {
-        if (!std::filesystem::exists(dp, ec)) continue;
+    try {
+        for (const auto& dp : desktopPaths) {
+            if (!std::filesystem::exists(dp, ec)) continue;
 
-        for (const auto& entry : std::filesystem::directory_iterator(dp, std::filesystem::directory_options::skip_permission_denied, ec)) {
-            if (ec) break;
-            const auto name = entry.path().filename().string();
-            if (name.empty() || name == "desktop.ini") continue;
+            for (const auto& entry : std::filesystem::directory_iterator(dp, std::filesystem::directory_options::skip_permission_denied, ec)) {
+                if (ec) break;
+                const auto name = entry.path().filename().string();
+                if (name.empty() || name == "desktop.ini") continue;
 
-            const bool isDir = entry.is_directory(ec);
-            const auto ext = isDir ? "" : entry.path().extension().string();
+                const bool isDir = entry.is_directory(ec);
+                const auto ext = isDir ? "" : entry.path().extension().string();
 
-            if (ext == ".lnk" || isDir) {
-                shortcutsAndDirs.push_back(entry);
-            } else {
-                otherFiles.push_back(entry);
+                if (ext == ".lnk" || isDir) {
+                    shortcutsAndDirs.push_back(entry);
+                } else {
+                    otherFiles.push_back(entry);
+                }
             }
         }
+    } catch (...) {
+        // Fallback for sandboxed / freestanding environments
     }
 
     std::vector<std::filesystem::directory_entry> allEntries = std::move(shortcutsAndDirs);
@@ -368,14 +372,16 @@ void DesktopManager::render(Surface& surface) {
         case WallpaperStyle::MidnightNebula: {
             surface.drawVerticalGradient(Rect{0, 0, sw, sh}, Color::fromHex(0x1B0E28), Color::fromHex(0x06030A));
             // Star dust particles
-            for (int32_t i = 0; i < 400; ++i) {
-                const int32_t sx = (i * 997 + 101) % sw;
-                const int32_t sy = (i * 701 + 233) % (sh - 40);
-                const uint8_t alpha = static_cast<uint8_t>(60 + (i % 180));
-                surface.blendPixel(sx, sy, Color::fromRgba(200, 220, 255, alpha));
-                if (i % 8 == 0) {
-                    surface.blendPixel(sx + 1, sy, Color::fromRgba(0, 212, 255, 80));
-                    surface.blendPixel(sx, sy + 1, Color::fromRgba(0, 212, 255, 80));
+            if (sw > 0 && sh > 40) {
+                for (int32_t i = 0; i < 400; ++i) {
+                    const int32_t sx = (i * 997 + 101) % sw;
+                    const int32_t sy = (i * 701 + 233) % (sh - 40);
+                    const uint8_t alpha = static_cast<uint8_t>(60 + (i % 180));
+                    surface.blendPixel(sx, sy, Color::fromRgba(200, 220, 255, alpha));
+                    if (i % 8 == 0) {
+                        surface.blendPixel(sx + 1, sy, Color::fromRgba(0, 212, 255, 80));
+                        surface.blendPixel(sx, sy + 1, Color::fromRgba(0, 212, 255, 80));
+                    }
                 }
             }
             break;

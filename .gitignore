@@ -1,14 +1,18 @@
 # Build directories
 build/
+build-*/
 bin/
 out/
 .vs/
 *.obj
+*.o
+*.a
 *.exe
 *.pdb
 *.ilk
 *.lib
 *.dll
+*.so
 *.bmp
 *.png
 
@@ -16,6 +20,7 @@ out/
 .vscode/
 *.user
 CMakeSettings.json
+CMakeUserPresets.json
 compile_commands.json
 
 # OS artifacts

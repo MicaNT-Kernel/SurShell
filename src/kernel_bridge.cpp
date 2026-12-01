@@ -14,7 +14,9 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #include <winsock2.h>
 #include <windows.h>
 #include <iphlpapi.h>
@@ -85,14 +87,14 @@ std::optional<KernelProcessInfo> KernelBridge::spawnProcess(std::string_view exe
     }
 
 #if defined(_WIN32)
-    int wExecLen = MultiByteToWideChar(CP_UTF8, 0, execStr.c_str(), -1, nullptr, 0);
-    int wArgsLen = MultiByteToWideChar(CP_UTF8, 0, argsStr.c_str(), -1, nullptr, 0);
+    int wExecLen = MultiByteToWideChar(CP_UTF8, 0, execStr.data(), static_cast<int>(execStr.size()), nullptr, 0);
+    int wArgsLen = MultiByteToWideChar(CP_UTF8, 0, argsStr.data(), static_cast<int>(argsStr.size()), nullptr, 0);
 
-    std::wstring wExec(wExecLen > 1 ? wExecLen - 1 : 0, L'\0');
-    std::wstring wArgs(wArgsLen > 1 ? wArgsLen - 1 : 0, L'\0');
+    std::wstring wExec(wExecLen > 0 ? static_cast<size_t>(wExecLen) : 0, L'\0');
+    std::wstring wArgs(wArgsLen > 0 ? static_cast<size_t>(wArgsLen) : 0, L'\0');
 
-    if (wExecLen > 1) MultiByteToWideChar(CP_UTF8, 0, execStr.c_str(), -1, &wExec[0], wExecLen);
-    if (wArgsLen > 1) MultiByteToWideChar(CP_UTF8, 0, argsStr.c_str(), -1, &wArgs[0], wArgsLen);
+    if (wExecLen > 0) MultiByteToWideChar(CP_UTF8, 0, execStr.data(), static_cast<int>(execStr.size()), wExec.data(), wExecLen);
+    if (wArgsLen > 0) MultiByteToWideChar(CP_UTF8, 0, argsStr.data(), static_cast<int>(argsStr.size()), wArgs.data(), wArgsLen);
 
     SHELLEXECUTEINFOW sei{};
     sei.cbSize = sizeof(SHELLEXECUTEINFOW);
@@ -171,9 +173,11 @@ std::vector<KernelProcessInfo> KernelBridge::queryProcesses() const {
                 }
 
                 int utf8Len = WideCharToMultiByte(CP_UTF8, 0, pe32.szExeFile, -1, nullptr, 0, nullptr, nullptr);
-                std::string exeName(utf8Len > 1 ? utf8Len - 1 : 0, '\0');
+                std::string exeName;
                 if (utf8Len > 1) {
-                    WideCharToMultiByte(CP_UTF8, 0, pe32.szExeFile, -1, &exeName[0], utf8Len, nullptr, nullptr);
+                    exeName.resize(static_cast<size_t>(utf8Len));
+                    WideCharToMultiByte(CP_UTF8, 0, pe32.szExeFile, -1, exeName.data(), utf8Len, nullptr, nullptr);
+                    if (!exeName.empty() && exeName.back() == '\0') exeName.pop_back();
                 }
 
                 size_t memWorkingSetKb = 4096;

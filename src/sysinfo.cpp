@@ -429,9 +429,11 @@ void SysInfoContent::collectLiveHostTelemetry() {
                 do {
                     if (pe32.th32ProcessID <= 4) continue;
                     int utf8Len = WideCharToMultiByte(CP_UTF8, 0, pe32.szExeFile, -1, nullptr, 0, nullptr, nullptr);
-                    std::string exeName(utf8Len > 1 ? utf8Len - 1 : 0, '\0');
+                    std::string exeName;
                     if (utf8Len > 1) {
-                        WideCharToMultiByte(CP_UTF8, 0, pe32.szExeFile, -1, &exeName[0], utf8Len, nullptr, nullptr);
+                        exeName.resize(static_cast<size_t>(utf8Len));
+                        WideCharToMultiByte(CP_UTF8, 0, pe32.szExeFile, -1, exeName.data(), utf8Len, nullptr, nullptr);
+                        if (!exeName.empty() && exeName.back() == '\0') exeName.pop_back();
                     }
 
                     size_t memMb = 8;

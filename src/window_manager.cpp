@@ -581,41 +581,44 @@ bool WindowManager::onMouseDown(Point pt, MouseButton button) {
         HitTestResult hit = win->hitTest(pt);
         if (hit == HitTestResult::None) continue;
 
-        setWindowActive(win->id);
+        const uint32_t targetId = win->id;
+        setWindowActive(targetId);
+        auto* targetWin = findWindow(targetId);
+        if (!targetWin) return true;
 
         if (button == MouseButton::Left) {
             if (hit == HitTestResult::CloseButton) {
-                closeWindow(win->id);
+                closeWindow(targetId);
                 return true;
             } else if (hit == HitTestResult::MinButton) {
-                toggleMinimize(win->id);
+                toggleMinimize(targetId);
                 return true;
             } else if (hit == HitTestResult::MaxButton) {
-                toggleMaximize(win->id);
+                toggleMaximize(targetId);
                 return true;
             } else if (hit == HitTestResult::Caption) {
                 isDragging_ = true;
-                interactingWindowId_ = win->id;
+                interactingWindowId_ = targetId;
                 dragStartMouse_ = pt;
-                dragStartWindowBounds_ = win->currentBounds;
+                dragStartWindowBounds_ = targetWin->currentBounds;
                 shakeTracker_ = MouseShakeTracker{ .lastX = pt.x, .lastDirection = 0, .reversalCount = 0 };
                 return true;
             } else if (hit >= HitTestResult::BorderLeft && hit <= HitTestResult::BorderBottomRight) {
                 isResizing_ = true;
-                interactingWindowId_ = win->id;
+                interactingWindowId_ = targetId;
                 resizeEdge_ = hit;
                 dragStartMouse_ = pt;
-                dragStartWindowBounds_ = win->currentBounds;
+                dragStartWindowBounds_ = targetWin->currentBounds;
                 return true;
             }
         }
 
         if (hit == HitTestResult::Client) {
-            if (win->content) {
-                const Rect cab = win->clientAreaBounds();
+            if (targetWin->content) {
+                const Rect cab = targetWin->clientAreaBounds();
                 const Point localPt{pt.x - cab.x, pt.y - cab.y};
-                if (win->content->onMouseDown(localPt, button)) {
-                    win->content->render(win->clientSurface);
+                if (targetWin->content->onMouseDown(localPt, button)) {
+                    targetWin->content->render(targetWin->clientSurface);
                 }
             }
             return true;
@@ -825,12 +828,14 @@ bool WindowManager::onDoubleClick(Point pt) {
         }
 
         if (win->clientAreaBounds().contains(pt)) {
-            setWindowActive(win->id);
-            if (win->content) {
-                const Rect cab = win->clientAreaBounds();
+            const uint32_t targetId = win->id;
+            setWindowActive(targetId);
+            auto* targetWin = findWindow(targetId);
+            if (targetWin && targetWin->content) {
+                const Rect cab = targetWin->clientAreaBounds();
                 const Point localPt{pt.x - cab.x, pt.y - cab.y};
-                if (win->content->onDoubleClick(localPt)) {
-                    win->content->render(win->clientSurface);
+                if (targetWin->content->onDoubleClick(localPt)) {
+                    targetWin->content->render(targetWin->clientSurface);
                     return true;
                 }
             }

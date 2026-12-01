@@ -50,9 +50,9 @@ void FileExplorer::refreshDrives() {
             &serial, &maxComp, &flags, fsNameBuf, sizeof(fsNameBuf)
         );
 
-        ULARGE_INTEGER freeBytesAvail = {0};
-        ULARGE_INTEGER totalBytes = {0};
-        ULARGE_INTEGER totalFree = {0};
+        ULARGE_INTEGER freeBytesAvail{};
+        ULARGE_INTEGER totalBytes{};
+        ULARGE_INTEGER totalFree{};
         const BOOL hasSpace = GetDiskFreeSpaceExA(
             rootStr.c_str(), &freeBytesAvail, &totalBytes, &totalFree
         );
@@ -114,7 +114,7 @@ void FileExplorer::refreshDrives() {
     const std::string nasShare = "\\\\nas.ash-forge.com\\storage";
     std::error_code ecNas;
     if (std::filesystem::exists(nasShare, ecNas)) {
-        ULARGE_INTEGER nasFree = {0}, nasTotal = {0}, nasTotalFree = {0};
+        ULARGE_INTEGER nasFree{}, nasTotal{}, nasTotalFree{};
         const std::string nasWithSlash = nasShare + "\\";
         const BOOL nasSpaceOk = GetDiskFreeSpaceExA(nasWithSlash.c_str(), &nasFree, &nasTotal, &nasTotalFree);
 

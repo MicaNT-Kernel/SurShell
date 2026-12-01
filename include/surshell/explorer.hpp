@@ -47,9 +47,9 @@ enum class DriveKind {
 };
 
 struct FileItem {
-    std::string name;
-    std::string fullPath;
-    std::string extension;
+    std::string name{};
+    std::string fullPath{};
+    std::string extension{};
     bool isDirectory{false};
     uint64_t sizeBytes{0};
     std::string dateModified{};
@@ -62,8 +62,8 @@ struct FileItem {
 };
 
 struct DriveInfo {
-    std::string rootPath;      // e.g. "C:\\" or "\\\\nas.ash-forge.com\\storage"
-    std::string label;         // e.g. "Local Disk (C:)"
+    std::string rootPath{};      // e.g. "C:\\" or "\\\\nas.ash-forge.com\\storage"
+    std::string label{};         // e.g. "Local Disk (C:)"
     std::string subtitle{"Local Fixed Disk"};
     DriveKind kind{DriveKind::Fixed};
     IconId iconId{IconId::LocalDisk};
@@ -88,16 +88,16 @@ struct ExplorerTab {
 };
 
 struct BreadcrumbItem {
-    std::string name;
-    std::string targetPath;
+    std::string name{};
+    std::string targetPath{};
     Rect bounds{};
 };
 
 struct ContextMenuItem {
-    std::string id;
-    std::string label;
-    std::string shortcut;
-    std::string iconGlyph;
+    std::string id{};
+    std::string label{};
+    std::string shortcut{};
+    std::string iconGlyph{};
     IconId iconId{IconId::FileGeneric};
     bool isSeparator{false};
     bool isEnabled{true};

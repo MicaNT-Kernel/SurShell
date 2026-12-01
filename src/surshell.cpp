@@ -972,8 +972,9 @@ void SurShellDesktop::wireSubsystemCallbacks() {
                         deleted = (std::filesystem::remove_all(icon.executable, ec) > 0);
                     }
                     if (deleted) {
+                        const std::string removedLabel = icon.label;
                         desktop_.removeIcon(targetIconId);
-                        toastManager_.showToast("Recycle Bin", icon.label + " sent to Recycle Bin", IconId::Delete);
+                        toastManager_.showToast("Recycle Bin", removedLabel + " sent to Recycle Bin", IconId::Delete);
                     }
                     break;
                 }

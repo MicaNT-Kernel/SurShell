@@ -45,6 +45,17 @@ set(SURSHELL_SOURCES
     src/surshell.cpp
 )
 
+# Compiler warnings and options (placed before target creation so all targets inherit them)
+if (MSVC)
+    add_compile_options(/W4 /permissive- /utf-8)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
+else()
+    add_compile_options(-Wall -Wextra -Wpedantic)
+    if (WIN32)
+        add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+endif()
+
 # Static library
 add_library(surshell STATIC ${SURSHELL_SOURCES})
 target_include_directories(surshell PUBLIC
@@ -55,18 +66,13 @@ if (WIN32)
     target_link_libraries(surshell PUBLIC shell32 psapi advapi32 winmm iphlpapi ws2_32)
 endif()
 
-# Compiler warnings and options
-if (MSVC)
-    add_compile_options(/W4 /permissive- /utf-8)
-    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
-else()
-    add_compile_options(-Wall -Wextra -Wpedantic)
-endif()
-
 # Main Interactive Shell Executable
 add_executable(surshell_app src/main.cpp)
 if (WIN32)
     target_link_libraries(surshell_app PRIVATE surshell user32 gdi32 dwmapi)
+    if (MINGW)
+        target_link_options(surshell_app PRIVATE -static -Wl,--dynamicbase)
+    endif()
 else()
     target_link_libraries(surshell_app PRIVATE surshell)
 endif()

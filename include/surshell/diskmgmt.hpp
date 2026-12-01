@@ -105,7 +105,6 @@ private:
     std::vector<PhysicalDisk> disks_{};
     int32_t selectedDiskIndex_{0};
     int32_t selectedPartitionIndex_{1}; // Default to C: (partition 1 on Disk 0)
-    int32_t selectedVolumeTableIndex_{0};
 
     // UI Layout Rectangles
     Rect toolbarRect_{};
@@ -127,7 +126,6 @@ private:
     Rect propertiesOkBtn_{};
 
     int32_t topScrollOffset_{0};
-    int32_t bottomScrollOffset_{0};
     std::string statusMessage_{"Ready"};
     std::function<void(const std::string&, const std::string&, IconId)> onToast_{};
 };

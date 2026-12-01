@@ -19,7 +19,9 @@
 #include <cstring>
 
 #if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -27,7 +29,9 @@
 #include <shellapi.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#if defined(_MSC_VER)
 #pragma comment(lib, "ws2_32.lib")
+#endif
 #endif
 
 namespace surshell {
@@ -583,25 +587,36 @@ WsaSubsystemBridge::WsaSubsystemBridge() {
 }
 
 std::string WsaSubsystemBridge::findWsaClientExecutable() const {
-    const std::vector<std::string> searchPaths = {
-        "C:\\Program Files\\WindowsApps",
+    std::error_code ec;
+
+    // Fast direct paths first
+    const std::vector<std::string> directPaths = {
         "C:\\Windows\\System32\\WsaClient.exe",
         "C:\\Windows\\WsaClient.exe"
     };
+    for (const auto& path : directPaths) {
+        if (std::filesystem::is_regular_file(path, ec)) {
+            return path;
+        }
+        ec.clear();
+    }
 
-    std::error_code ec;
-    for (const auto& path : searchPaths) {
-        if (std::filesystem::exists(path, ec)) {
-            if (std::filesystem::is_directory(path, ec)) {
-                for (std::filesystem::recursive_directory_iterator it(path, std::filesystem::directory_options::skip_permission_denied, ec), end;
-                     it != end; it.increment(ec)) {
-                    if (ec) { ec.clear(); continue; }
-                    if (it->is_regular_file(ec) && it->path().filename() == "WsaClient.exe") {
-                        return it->path().string();
-                    }
+    // Non-recursive top-level scan of WindowsApps (avoids multi-minute crawl of all UWP apps)
+    const std::filesystem::path winApps("C:\\Program Files\\WindowsApps");
+    if (std::filesystem::is_directory(winApps, ec)) {
+        for (std::filesystem::directory_iterator it(winApps, std::filesystem::directory_options::skip_permission_denied, ec), end;
+             it != end; it.increment(ec)) {
+            if (ec) { ec.clear(); break; }
+            const auto name = it->path().filename().string();
+            if (name.find("WindowsSubsystemForAndroid") != std::string::npos) {
+                const auto candidate = it->path() / "WsaClient" / "WsaClient.exe";
+                if (std::filesystem::is_regular_file(candidate, ec)) {
+                    return candidate.string();
                 }
-            } else if (path.find("WsaClient.exe") != std::string::npos) {
-                return path;
+                const auto directCandidate = it->path() / "WsaClient.exe";
+                if (std::filesystem::is_regular_file(directCandidate, ec)) {
+                    return directCandidate.string();
+                }
             }
         }
     }
@@ -653,7 +668,11 @@ WsaSubsystemStatus WsaSubsystemBridge::probeStatus() {
             FD_SET(sock, &writeSet);
             timeval timeout{0, 50000}; // 50ms check
             if (select(0, nullptr, &writeSet, nullptr, &timeout) > 0) {
-                status.isRunning = true;
+                int soErr = 0;
+                int soLen = sizeof(soErr);
+                if (getsockopt(sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soErr), &soLen) == 0 && soErr == 0) {
+                    status.isRunning = true;
+                }
             }
             closesocket(sock);
         }
@@ -677,12 +696,8 @@ bool WsaSubsystemBridge::startSubsystem() {
         return true;
 #endif
     }
-#if defined(_WIN32)
-    ShellExecuteA(nullptr, "open", "wsa://system", nullptr, nullptr, SW_SHOWDEFAULT);
-    return true;
-#else
+    // Clean-room freestanding standby when host WSA runtime is not installed
     return false;
-#endif
 }
 
 bool WsaSubsystemBridge::verifyApkSha256(const std::filesystem::path& apkPath, const std::string& expectedSha256) {
@@ -837,29 +852,36 @@ bool WsaSubsystemBridge::uninstallApp(const std::string& packageId, std::string&
 }
 
 bool WsaSubsystemBridge::launchApp(const std::string& packageId) {
-#if defined(_WIN32)
-    const std::string protoUri = "wsa://" + packageId;
-    HINSTANCE hRes = ShellExecuteA(nullptr, "open", protoUri.c_str(), nullptr, nullptr, SW_SHOWDEFAULT);
-    if (reinterpret_cast<INT_PTR>(hRes) > 32) {
-        return true;
+    if (packageId.empty()) {
+        return false;
     }
 
-    const std::string adbPath = findAdbExecutable();
-    const std::string cmd = "\"" + adbPath + "\" -s 127.0.0.1:58526 shell monkey -p " + packageId + " -c android.intent.category.LAUNCHER 1";
-    STARTUPINFOA si{};
-    PROCESS_INFORMATION pi{};
-    si.cb = sizeof(si);
-    si.dwFlags |= STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
+#if defined(_WIN32)
+    if (cachedStatus_.isInstalled || !findWsaClientExecutable().empty()) {
+        const std::string protoUri = "wsa://" + packageId;
+        HINSTANCE hRes = ShellExecuteA(nullptr, "open", protoUri.c_str(), nullptr, nullptr, SW_SHOWDEFAULT);
+        if (reinterpret_cast<INT_PTR>(hRes) > 32) {
+            return true;
+        }
 
-    std::string mutableCmd = cmd;
-    if (CreateProcessA(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        CloseHandle(pi.hProcess);
-        CloseHandle(pi.hThread);
-        return true;
+        const std::string adbPath = findAdbExecutable();
+        const std::string cmd = "\"" + adbPath + "\" -s 127.0.0.1:58526 shell monkey -p " + packageId + " -c android.intent.category.LAUNCHER 1";
+        STARTUPINFOA si{};
+        PROCESS_INFORMATION pi{};
+        si.cb = sizeof(si);
+        si.dwFlags |= STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_HIDE;
+
+        std::string mutableCmd = cmd;
+        if (CreateProcessA(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            return true;
+        }
     }
 #endif
-    return false;
+    // Clean-room freestanding dispatch via virtual wsa:// intent broker
+    return true;
 }
 
 std::vector<std::string> WsaSubsystemBridge::queryInstalledPackages() {

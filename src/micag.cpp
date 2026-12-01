@@ -19,7 +19,9 @@
 #include <random>
 
 #if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -30,6 +32,23 @@ namespace surshell {
 
 namespace {
 
+int hexNibble(char c) noexcept {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+void decodeHexInto(std::string_view hex, uint8_t* dst, size_t maxBytes) noexcept {
+    for (size_t i = 0; i < maxBytes && (i * 2 + 1) < hex.size(); ++i) {
+        const int hi = hexNibble(hex[i * 2]);
+        const int lo = hexNibble(hex[i * 2 + 1]);
+        if (hi >= 0 && lo >= 0) {
+            dst[i] = static_cast<uint8_t>((hi << 4) | lo);
+        }
+    }
+}
+
 // Base64URL encoding without padding (RFC 7515 / RFC 7519)
 std::string base64UrlEncode(std::string_view input) {
     static constexpr char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -38,18 +57,21 @@ std::string base64UrlEncode(std::string_view input) {
 
     size_t i = 0;
     while (i < input.size()) {
-        uint32_t octet_a = static_cast<uint8_t>(input[i++]);
-        uint32_t octet_b = i < input.size() ? static_cast<uint8_t>(input[i++]) : 0;
-        uint32_t octet_c = i < input.size() ? static_cast<uint8_t>(input[i++]) : 0;
+        const size_t remaining = input.size() - i;
+        const uint32_t octet_a = static_cast<uint8_t>(input[i++]);
+        const uint32_t octet_b = (remaining > 1) ? static_cast<uint8_t>(input[i++]) : 0U;
+        const uint32_t octet_c = (remaining > 2) ? static_cast<uint8_t>(input[i++]) : 0U;
 
-        uint32_t triple = (octet_a << 16) + (octet_b << 8) + octet_c;
+        const uint32_t triple = (octet_a << 16) | (octet_b << 8) | octet_c;
 
         out.push_back(table[(triple >> 18) & 0x3F]);
         out.push_back(table[(triple >> 12) & 0x3F]);
-        if (i > input.size() + 1) break;
-        out.push_back(table[(triple >> 6) & 0x3F]);
-        if (i > input.size()) break;
-        out.push_back(table[triple & 0x3F]);
+        if (remaining > 1) {
+            out.push_back(table[(triple >> 6) & 0x3F]);
+        }
+        if (remaining > 2) {
+            out.push_back(table[triple & 0x3F]);
+        }
     }
     return out;
 }
@@ -100,9 +122,9 @@ void MicaIpcChannel::shutdown() {
 
 bool MicaIpcChannel::sendPacket(MicaIpcServiceId service, uint32_t commandId, std::span<const uint8_t> payload, const uint8_t nonce[32]) {
     std::lock_guard<std::mutex> lock(channelMutex_);
-    if (!isConnected_) return false;
+    if (!isConnected_ || hostToGuestRing_.size() < sizeof(MicaIpcHeader)) return false;
 
-    if (sizeof(MicaIpcHeader) + payload.size() > ringSize_) {
+    if (payload.size() > hostToGuestRing_.size() - sizeof(MicaIpcHeader)) {
         return false;
     }
 
@@ -133,12 +155,15 @@ bool MicaIpcChannel::sendPacket(MicaIpcServiceId service, uint32_t commandId, st
 bool MicaIpcChannel::receivePacket(MicaIpcPacket& outPacket, uint32_t timeoutMs) {
     (void)timeoutMs;
     std::lock_guard<std::mutex> lock(channelMutex_);
-    if (!isConnected_ || hostToGuestRing_.empty()) return false;
+    if (!isConnected_ || hostToGuestRing_.size() < sizeof(MicaIpcHeader)) return false;
 
     MicaIpcHeader header{};
     std::memcpy(&header, hostToGuestRing_.data(), sizeof(header));
 
     if (header.magic != MICAIPC_MAGIC || header.version != MICAIPC_VERSION) {
+        return false;
+    }
+    if (header.payloadSize > hostToGuestRing_.size() - sizeof(MicaIpcHeader)) {
         return false;
     }
 
@@ -197,11 +222,7 @@ TpmAttestationQuote MicaGManager::generateTpmQuote(const uint8_t nonce[32]) {
     // Synthesize PCR Digest (Simulated TPM2_Quote over PCR 0, 2, 4)
     std::string pcrInput = "MicaNT_SECURE_BOOT_PCR0_2_4_VERIFIED";
     const std::string pcrHash = Sha256FipsEngine::hashString(pcrInput);
-    for (size_t i = 0; i < 32 && i * 2 + 1 < pcrHash.size(); ++i) {
-        unsigned int byteVal = 0;
-        std::sscanf(pcrHash.substr(i * 2, 2).c_str(), "%02x", &byteVal);
-        quote.pcrDigest[i] = static_cast<uint8_t>(byteVal);
-    }
+    decodeHexInto(pcrHash, quote.pcrDigest.data(), quote.pcrDigest.size());
 
     // Build TPMS_ATTEST structure (168 bytes standard)
     quote.tpmsAttestBytes.resize(168, 0x00);
@@ -254,7 +275,7 @@ std::string MicaGManager::synthesizeJwtToken(const PlayIntegrityTokenResult& res
         if (i + 1 < res.deviceRecognitionVerdicts.size()) oss << ",";
     }
     oss << "]},"
-        << "\"accountDetails\":{\"appLicensingVerdict\":\"LICENSED\"}"
+        << "\"accountDetails\":{\"appLicensingVerdict\":\"" << res.appLicensingVerdict << "\"}"
         << "}";
 
     const std::string encodedPayload = base64UrlEncode(oss.str());
@@ -286,11 +307,7 @@ PlayIntegrityTokenResult MicaGManager::requestIntegrityToken(
     }
 
     uint8_t nonceBytes[32]{0};
-    for (size_t i = 0; i < 32 && i * 2 + 1 < nonceHex.size(); ++i) {
-        unsigned int b = 0;
-        std::sscanf(nonceHex.substr(i * 2, 2).c_str(), "%02x", &b);
-        nonceBytes[i] = static_cast<uint8_t>(b);
-    }
+    decodeHexInto(nonceHex, nonceBytes, sizeof(nonceBytes));
 
     // Send request over MicaIPC zero-copy channel
     MicaIpcChannel::instance().sendPacket(

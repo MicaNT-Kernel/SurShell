@@ -433,6 +433,9 @@ void StartMenu::discoverHostApplications() {
                 ec.clear();
                 continue;
             }
+            if (it.depth() >= 2) {
+                it.disable_recursion_pending();
+            }
             const auto& entry = *it;
             if (!entry.is_regular_file(ec)) continue;
 
@@ -470,38 +473,31 @@ void StartMenu::discoverHostApplications() {
             if (exists) continue;
 
             AppCategory cat = AppCategory::Utilities;
-            IconId icon = IconId::FileExecutable;
 
             if (lowerStem.find("studio") != std::string::npos || lowerStem.find("code") != std::string::npos ||
                 lowerStem.find("git") != std::string::npos || lowerStem.find("python") != std::string::npos ||
                 lowerStem.find("terminal") != std::string::npos || lowerStem.find("powershell") != std::string::npos) {
                 cat = AppCategory::Development;
-                icon = (lowerStem.find("terminal") != std::string::npos || lowerStem.find("powershell") != std::string::npos) ? IconId::Terminal : IconId::FileCode;
             } else if (lowerStem.find("chrome") != std::string::npos || lowerStem.find("edge") != std::string::npos ||
                        lowerStem.find("firefox") != std::string::npos || lowerStem.find("browser") != std::string::npos ||
                        lowerStem.find("netbird") != std::string::npos || lowerStem.find("discord") != std::string::npos) {
                 cat = AppCategory::Utilities;
-                icon = IconId::NetworkOnline;
             } else if (lowerStem.find("vlc") != std::string::npos || lowerStem.find("media") != std::string::npos ||
                        lowerStem.find("obs") != std::string::npos || lowerStem.find("audio") != std::string::npos ||
                        lowerStem.find("video") != std::string::npos || lowerStem.find("player") != std::string::npos ||
                        lowerStem.find("music") != std::string::npos || lowerStem.find("4k") != std::string::npos) {
                 cat = AppCategory::Multimedia;
-                icon = IconId::MediaPlay;
             } else if (lowerStem.find("word") != std::string::npos || lowerStem.find("excel") != std::string::npos ||
                        lowerStem.find("powerpoint") != std::string::npos || lowerStem.find("outlook") != std::string::npos ||
                        lowerStem.find("onenote") != std::string::npos || lowerStem.find("notepad") != std::string::npos ||
                        lowerStem.find("office") != std::string::npos) {
                 cat = AppCategory::Accessories;
-                icon = IconId::FileText;
             } else if (lowerStem.find("settings") != std::string::npos || lowerStem.find("control") != std::string::npos ||
                        lowerStem.find("taskmgr") != std::string::npos || lowerStem.find("disk") != std::string::npos ||
                        lowerStem.find("security") != std::string::npos) {
                 cat = AppCategory::SystemTools;
-                icon = IconId::Settings;
             } else if (lowerStem.find("calc") != std::string::npos) {
                 cat = AppCategory::Utilities;
-                icon = IconId::Calculator;
             }
 
             allApps_.push_back(ShellAppEntry{
@@ -1105,6 +1101,7 @@ bool StartMenu::onMouseWheel(Point pt, int32_t delta, Rect menuBounds) {
 }
 
 bool StartMenu::onKeyDown(KeyCode key, Rect menuBounds) {
+    (void)menuBounds;
     if (!isOpen_) return false;
     if (key == KeyCode::Escape) {
         close();

@@ -9,6 +9,7 @@
 #include "surshell/micag.hpp"
 #include <algorithm>
 #include <cctype>
+#include <limits>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -19,8 +20,13 @@
 static std::string readRegStringVal(HKEY hKey, const wchar_t* valName) {
     DWORD type = 0, bytes = 0;
     if (RegQueryValueExW(hKey, valName, nullptr, &type, nullptr, &bytes) != ERROR_SUCCESS || bytes == 0) return {};
-    std::wstring ws(bytes / sizeof(wchar_t), L'\0');
-    if (RegQueryValueExW(hKey, valName, nullptr, &type, reinterpret_cast<LPBYTE>(ws.data()), &bytes) != ERROR_SUCCESS) return {};
+    if (type != REG_SZ && type != REG_EXPAND_SZ) return {};
+    const size_t wchars = (bytes / sizeof(wchar_t)) + 1;
+    std::wstring ws(wchars, L'\0');
+    DWORD readBytes = static_cast<DWORD>(wchars * sizeof(wchar_t));
+    if (RegQueryValueExW(hKey, valName, nullptr, &type, reinterpret_cast<LPBYTE>(ws.data()), &readBytes) != ERROR_SUCCESS) return {};
+    if (type != REG_SZ && type != REG_EXPAND_SZ) return {};
+    ws.resize(std::min(wchars, static_cast<size_t>(readBytes / sizeof(wchar_t))));
     while (!ws.empty() && ws.back() == L'\0') ws.pop_back();
     if (ws.empty()) return {};
 
@@ -29,15 +35,16 @@ static std::string readRegStringVal(HKEY hKey, const wchar_t* valName) {
         DWORD expLen = ExpandEnvironmentStringsW(ws.c_str(), nullptr, 0);
         if (expLen > 0) {
             std::wstring expanded(expLen, L'\0');
-            ExpandEnvironmentStringsW(ws.c_str(), expanded.data(), expLen);
-            while (!expanded.empty() && expanded.back() == L'\0') expanded.pop_back();
-            ws = std::move(expanded);
+            if (ExpandEnvironmentStringsW(ws.c_str(), expanded.data(), expLen) > 0) {
+                while (!expanded.empty() && expanded.back() == L'\0') expanded.pop_back();
+                ws = std::move(expanded);
+            }
         }
     }
 
     int len = WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), nullptr, 0, nullptr, nullptr);
     if (len <= 0) return {};
-    std::string s(len, '\0');
+    std::string s(static_cast<size_t>(len), '\0');
     WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), s.data(), len, nullptr, nullptr);
     return s;
 }
@@ -59,21 +66,55 @@ namespace surshell {
 
 int AppHubContent::compareVersions(std::string_view v1, std::string_view v2) {
     size_t i = 0, j = 0;
+    constexpr uint64_t kMaxBeforeMul = (std::numeric_limits<uint64_t>::max() - 9ULL) / 10ULL;
+
+    if (!v1.empty() && (v1[0] == 'v' || v1[0] == 'V')) ++i;
+    if (!v2.empty() && (v2[0] == 'v' || v2[0] == 'V')) ++j;
+
     while (i < v1.size() || j < v2.size()) {
-        int64_t n1 = 0, n2 = 0;
+        uint64_t n1 = 0, n2 = 0;
+        bool has1 = false, has2 = false;
         while (i < v1.size() && v1[i] >= '0' && v1[i] <= '9') {
-            n1 = n1 * 10 + (v1[i] - '0');
+            has1 = true;
+            uint64_t d = static_cast<uint64_t>(v1[i] - '0');
+            n1 = (n1 <= kMaxBeforeMul) ? (n1 * 10ULL + d) : std::numeric_limits<uint64_t>::max();
             ++i;
         }
         while (j < v2.size() && v2[j] >= '0' && v2[j] <= '9') {
-            n2 = n2 * 10 + (v2[j] - '0');
+            has2 = true;
+            uint64_t d = static_cast<uint64_t>(v2[j] - '0');
+            n2 = (n2 <= kMaxBeforeMul) ? (n2 * 10ULL + d) : std::numeric_limits<uint64_t>::max();
             ++j;
         }
-        if (n1 < n2) return -1;
-        if (n1 > n2) return 1;
+        if (has1 || has2) {
+            if (n1 < n2) return -1;
+            if (n1 > n2) return 1;
+        }
 
-        if (i < v1.size() && (v1[i] == '.' || v1[i] == '-' || v1[i] == '+')) ++i;
-        if (j < v2.size() && (v2[j] == '.' || v2[j] == '-' || v2[j] == '+')) ++j;
+        auto isSep = [](char c) { return c == '.' || c == '-' || c == '+' || c == '_'; };
+        if (i < v1.size() && isSep(v1[i])) ++i;
+        if (j < v2.size() && isSep(v2[j])) ++j;
+
+        size_t s1 = i;
+        while (i < v1.size() && !(v1[i] >= '0' && v1[i] <= '9') && !isSep(v1[i])) ++i;
+        size_t s2 = j;
+        while (j < v2.size() && !(v2[j] >= '0' && v2[j] <= '9') && !isSep(v2[j])) ++j;
+
+        std::string_view tok1 = v1.substr(s1, i - s1);
+        std::string_view tok2 = v2.substr(s2, j - s2);
+        if (!tok1.empty() || !tok2.empty()) {
+            if (tok1.empty() && !tok2.empty()) return 1;
+            if (!tok1.empty() && tok2.empty()) return -1;
+            const size_t minLen = std::min(tok1.size(), tok2.size());
+            for (size_t k = 0; k < minLen; ++k) {
+                const unsigned char c1 = static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(tok1[k])));
+                const unsigned char c2 = static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(tok2[k])));
+                if (c1 < c2) return -1;
+                if (c1 > c2) return 1;
+            }
+            if (tok1.size() < tok2.size()) return -1;
+            if (tok1.size() > tok2.size()) return 1;
+        }
     }
     return 0;
 }
@@ -513,10 +554,10 @@ void AppHubContent::inspectPackage(const std::string& packageId) {
 }
 
 size_t AppHubContent::scanSystemInstalled() {
-    auto& mgr = winget::WinGetManager::Instance();
     size_t foundCount = 0;
 
 #if defined(_WIN32)
+    auto& mgr = winget::WinGetManager::Instance();
     auto scanRegistry = [&](HKEY root, const wchar_t* subKey, REGSAM sam) {
         HKEY hRoot = nullptr;
         if (RegOpenKeyExW(root, subKey, 0, KEY_READ | sam, &hRoot) != ERROR_SUCCESS) return;
