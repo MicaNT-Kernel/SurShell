@@ -126,7 +126,7 @@ bool TextViewerContent::saveFile(const std::string& targetPath) {
 
     if (filePath_.empty()) {
         std::string userProf = "C:\\Users\\admin";
-        if (const char* p = std::getenv("USERPROFILE"); p && p[0] != '\0') userProf = p;
+        if (auto p = getEnvVar("USERPROFILE"); !p.empty()) userProf = std::move(p);
         filePath_ = (std::filesystem::path(userProf) / "Desktop" / fileName_).string();
     }
 

@@ -31,8 +31,8 @@ void DesktopManager::removeIcon(std::string_view id) {
 
 void DesktopManager::discoverHostDesktop() {
     std::string userProfile = "C:\\Users\\admin";
-    if (const char* envProf = std::getenv("USERPROFILE"); envProf && envProf[0] != '\0') {
-        userProfile = envProf;
+    if (auto envProf = getEnvVar("USERPROFILE"); !envProf.empty()) {
+        userProfile = std::move(envProf);
     }
 
     std::vector<std::string> desktopPaths = {

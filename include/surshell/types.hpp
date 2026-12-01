@@ -16,6 +16,7 @@
 #include <vector>
 #include <memory>
 #include <cmath>
+#include <cstdlib>
 
 namespace surshell {
 
@@ -327,5 +328,21 @@ struct KeyEvent {
     bool shift{false};
     bool alt{false};
 };
+
+[[nodiscard]] inline std::string getEnvVar(const char* name) {
+#if defined(_MSC_VER)
+    char* raw = nullptr;
+    size_t len = 0;
+    if (_dupenv_s(&raw, &len, name) == 0 && raw != nullptr) {
+        std::string val(raw);
+        std::free(raw);
+        return val;
+    }
+    return {};
+#else
+    const char* raw = std::getenv(name);
+    return (raw && raw[0] != '\0') ? std::string(raw) : std::string{};
+#endif
+}
 
 } // namespace surshell

@@ -476,8 +476,8 @@ void FileExplorer::refreshCurrentDirectory() {
     tab.scrollOffset = 0;
 
     std::string userProfile = "C:\\Users\\admin";
-    if (const char* envProf = std::getenv("USERPROFILE"); envProf && envProf[0] != '\0') {
-        userProfile = envProf;
+    if (auto envProf = getEnvVar("USERPROFILE"); !envProf.empty()) {
+        userProfile = std::move(envProf);
     }
 
     // 1. Special Virtual Container: "This PC"
@@ -1895,8 +1895,8 @@ void FileExplorer::render(Surface& clientSurface) {
     sideY += 18;
 
     std::string userProfile = "C:\\Users\\admin";
-    if (const char* envProf = std::getenv("USERPROFILE"); envProf && envProf[0] != '\0') {
-        userProfile = envProf;
+    if (auto envProf = getEnvVar("USERPROFILE"); !envProf.empty()) {
+        userProfile = std::move(envProf);
     }
 
     struct QuickPin {

@@ -908,7 +908,7 @@ void SurShellDesktop::wireSubsystemCallbacks() {
             openSettingsWindow();
         } else if (actionId == "new_folder") {
             std::string userProf = "C:\\Users\\admin";
-            if (const char* p = std::getenv("USERPROFILE"); p && p[0] != '\0') userProf = p;
+            if (auto p = getEnvVar("USERPROFILE"); !p.empty()) userProf = std::move(p);
             std::filesystem::path dt = std::filesystem::path(userProf) / "Desktop" / "New Folder";
             std::error_code ec;
             int c = 2;
@@ -921,7 +921,7 @@ void SurShellDesktop::wireSubsystemCallbacks() {
             }
         } else if (actionId == "new_file") {
             std::string userProf = "C:\\Users\\admin";
-            if (const char* p = std::getenv("USERPROFILE"); p && p[0] != '\0') userProf = p;
+            if (auto p = getEnvVar("USERPROFILE"); !p.empty()) userProf = std::move(p);
             std::filesystem::path dt = std::filesystem::path(userProf) / "Desktop" / "New Text Document.txt";
             std::error_code ec;
             int c = 2;

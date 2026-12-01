@@ -270,14 +270,12 @@ std::string KernelBridge::queryCurrentUserName() {
     if (GetUserNameA(buffer, &len) && len > 0) {
         return std::string(buffer);
     }
-    const char* envUser = std::getenv("USERNAME");
-    if (envUser && envUser[0] != '\0') {
-        return std::string(envUser);
+    if (auto envUser = getEnvVar("USERNAME"); !envUser.empty()) {
+        return envUser;
     }
 #else
-    const char* envUser = std::getenv("USER");
-    if (envUser && envUser[0] != '\0') {
-        return std::string(envUser);
+    if (auto envUser = getEnvVar("USER"); !envUser.empty()) {
+        return envUser;
     }
 #endif
     return "admin";
@@ -290,14 +288,12 @@ std::string KernelBridge::queryComputerName() {
     if (GetComputerNameA(buffer, &len) && len > 0) {
         return std::string(buffer);
     }
-    const char* envComp = std::getenv("COMPUTERNAME");
-    if (envComp && envComp[0] != '\0') {
-        return std::string(envComp);
+    if (auto envComp = getEnvVar("COMPUTERNAME"); !envComp.empty()) {
+        return envComp;
     }
 #else
-    const char* envHost = std::getenv("HOSTNAME");
-    if (envHost && envHost[0] != '\0') {
-        return std::string(envHost);
+    if (auto envHost = getEnvVar("HOSTNAME"); !envHost.empty()) {
+        return envHost;
     }
 #endif
     return "NS1003135";
