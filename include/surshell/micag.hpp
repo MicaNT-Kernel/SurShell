@@ -162,23 +162,27 @@ public:
     bool initializeSharedMemory(size_t ringSize = MICAIPC_RING_BUFFER_SIZE);
     void shutdown();
 
-    [[nodiscard]] bool isConnected() const noexcept { return isConnected_; }
-    [[nodiscard]] size_t ringSize() const noexcept { return ringSize_; }
-    [[nodiscard]] double averageLatencyMicros() const noexcept { return avgLatencyMicros_; }
-    [[nodiscard]] uint64_t totalPacketsProcessed() const noexcept { return totalPacketsProcessed_; }
+    [[nodiscard]] bool isConnected() const noexcept { return isConnected_.load(std::memory_order_acquire); }
+    [[nodiscard]] size_t ringSize() const noexcept { return ringSize_.load(std::memory_order_acquire); }
+    [[nodiscard]] double averageLatencyMicros() const noexcept { return avgLatencyMicros_.load(std::memory_order_acquire); }
+    [[nodiscard]] uint64_t totalPacketsProcessed() const noexcept { return totalPacketsProcessed_.load(std::memory_order_acquire); }
 
     // Host-to-guest and guest-to-host packet transfer
     bool sendPacket(MicaIpcServiceId service, uint32_t commandId, std::span<const uint8_t> payload, const uint8_t nonce[32] = nullptr);
     bool receivePacket(MicaIpcPacket& outPacket, uint32_t timeoutMs = 50);
 
+    // Validates and decodes an untrusted raw wire IPC frame (magic, version, bounds, checksum)
+    [[nodiscard]] static bool parseRawFrame(std::span<const uint8_t> rawFrame, MicaIpcPacket& outPacket);
+    [[nodiscard]] static uint32_t computeChecksum(std::span<const uint8_t> payload) noexcept;
+
 private:
-    bool isConnected_{false};
-    size_t ringSize_{MICAIPC_RING_BUFFER_SIZE};
+    std::atomic<bool> isConnected_{false};
+    std::atomic<size_t> ringSize_{MICAIPC_RING_BUFFER_SIZE};
     std::vector<uint8_t> hostToGuestRing_{};
     std::vector<uint8_t> guestToHostRing_{};
     std::atomic<uint32_t> sequenceCounter_{1};
     std::atomic<uint64_t> totalPacketsProcessed_{0};
-    double avgLatencyMicros_{3.5};
+    std::atomic<double> avgLatencyMicros_{3.5};
     mutable std::mutex channelMutex_{};
 };
 
@@ -192,10 +196,10 @@ public:
 
     MicaGManager();
 
-    [[nodiscard]] bool isMicaGEnabled() const noexcept { return isEnabled_; }
+    [[nodiscard]] bool isMicaGEnabled() const noexcept { return isEnabled_.load(std::memory_order_acquire); }
     void setMicaGEnabled(bool enabled);
 
-    [[nodiscard]] bool isHardwareTpmAttestationEnabled() const noexcept { return hardwareTpmEnabled_; }
+    [[nodiscard]] bool isHardwareTpmAttestationEnabled() const noexcept { return hardwareTpmEnabled_.load(std::memory_order_acquire); }
     void setHardwareTpmAttestationEnabled(bool enabled);
 
     // 1. Play Integrity Engine (Clean-Room IIntegrityService)
@@ -223,8 +227,8 @@ public:
     [[nodiscard]] const std::string& tpmManufacturer() const noexcept { return tpmManufacturer_; }
 
 private:
-    bool isEnabled_{true};
-    bool hardwareTpmEnabled_{true};
+    std::atomic<bool> isEnabled_{true};
+    std::atomic<bool> hardwareTpmEnabled_{true};
     std::string tpmManufacturer_{"Intel PTT (TPM 2.0)"};
     HostGeolocationData cachedLocation_{};
     std::atomic<size_t> totalIntegrityRequests_{0};

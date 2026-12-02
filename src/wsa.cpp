@@ -135,18 +135,84 @@ private:
     std::array<uint8_t, 64> m_buf{};
 };
 
-// Simple clean-room JSON string extractor helper
+bool isSafeWsaPackageId(std::string_view id) noexcept {
+    if (id.empty() || id.size() > 128) return false;
+    if (id.front() == '.' || id.front() == '-' || id.back() == '.') return false;
+    if (id.find("..") != std::string_view::npos) return false;
+    for (unsigned char c : id) {
+        const bool ok = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+                        (c >= 'a' && c <= 'z') || c == '.' || c == '-' || c == '_';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+size_t findJsonStringEnd(std::string_view s, size_t openQuote) noexcept {
+    bool esc = false;
+    for (size_t i = openQuote + 1; i < s.size(); ++i) {
+        if (esc) esc = false;
+        else if (s[i] == '\\') esc = true;
+        else if (s[i] == '"') return i;
+    }
+    return std::string_view::npos;
+}
+
+std::string unescapeJsonBasic(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] == '\\' && i + 1 < raw.size()) {
+            char next = raw[++i];
+            if (next == '"') out.push_back('"');
+            else if (next == '\\') out.push_back('\\');
+            else if (next == 'n') out.push_back('\n');
+            else if (next == 'r') out.push_back('\r');
+            else if (next == 't') out.push_back('\t');
+            else if (next == '/') out.push_back('/');
+            else out.push_back(next);
+        } else {
+            out.push_back(raw[i]);
+        }
+    }
+    return out;
+}
+
+// String-aware, depth-aware JSON string extractor (immune to escaped quotes and nested/spoofed keys)
 std::string extractJsonString(std::string_view objStr, std::string_view key) {
-    const std::string needle = "\"" + std::string(key) + "\"";
-    size_t pos = objStr.find(needle);
-    if (pos == std::string::npos) return "";
-    pos = objStr.find(':', pos);
-    if (pos == std::string::npos) return "";
-    size_t startQuote = objStr.find('"', pos);
-    if (startQuote == std::string::npos) return "";
-    size_t endQuote = objStr.find('"', startQuote + 1);
-    if (endQuote == std::string::npos) return "";
-    return std::string(objStr.substr(startQuote + 1, endQuote - startQuote - 1));
+    auto isWs = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    int braceDepth = 0;
+    int bracketDepth = 0;
+    for (size_t i = 0; i < objStr.size(); ++i) {
+        char c = objStr[i];
+        if (c == '{') { ++braceDepth; continue; }
+        if (c == '}') { if (braceDepth > 0) --braceDepth; continue; }
+        if (c == '[') { ++bracketDepth; continue; }
+        if (c == ']') { if (bracketDepth > 0) --bracketDepth; continue; }
+        if (c != '"') continue;
+
+        const size_t strEnd = findJsonStringEnd(objStr, i);
+        if (strEnd == std::string_view::npos) return "";
+        if (braceDepth == 1 && bracketDepth == 0) {
+            size_t after = strEnd + 1;
+            while (after < objStr.size() && isWs(objStr[after])) ++after;
+            if (after < objStr.size() && objStr[after] == ':') {
+                const std::string parsedKey = unescapeJsonBasic(objStr.substr(i + 1, strEnd - i - 1));
+                size_t valPos = after + 1;
+                while (valPos < objStr.size() && isWs(objStr[valPos])) ++valPos;
+                if (valPos < objStr.size() && objStr[valPos] == '"') {
+                    const size_t valEnd = findJsonStringEnd(objStr, valPos);
+                    if (valEnd == std::string_view::npos) return "";
+                    if (parsedKey == key) {
+                        return unescapeJsonBasic(objStr.substr(valPos + 1, valEnd - valPos - 1));
+                    }
+                    i = valEnd;
+                    continue;
+                }
+            }
+        }
+        i = strEnd;
+    }
+    return "";
 }
 
 } // namespace
@@ -456,20 +522,53 @@ std::optional<WsaPackageManifest> WsaCatalog::findById(std::string_view id) cons
 
 bool WsaCatalog::loadFromJsonString(std::string_view jsonStr) {
     std::lock_guard<std::mutex> lock(mutex_);
-    size_t pos = 0;
     size_t loadedCount = 0;
 
-    while (pos < jsonStr.size()) {
-        size_t objStart = jsonStr.find('{', pos);
-        if (objStart == std::string::npos) break;
-        size_t objEnd = jsonStr.find('}', objStart);
-        if (objEnd == std::string::npos) break;
+    // Extract balanced JSON object blocks while respecting string literals & escapes (handles braces inside strings)
+    std::vector<std::pair<size_t, size_t>> objSpans;
+    bool inString = false;
+    bool escaped = false;
+    int braceDepth = 0;
+    size_t curStart = std::string_view::npos;
+    int targetDepth = -1;
 
+    // Detect if top-level is wrapper object {"packages":[{...}]} or direct object/array
+    for (size_t i = 0; i < jsonStr.size(); ++i) {
+        char c = jsonStr[i];
+        if (inString) {
+            if (escaped) escaped = false;
+            else if (c == '\\') escaped = true;
+            else if (c == '"') inString = false;
+            continue;
+        }
+        if (c == '"') { inString = true; continue; }
+        if (c == '{') {
+            ++braceDepth;
+            if (braceDepth == 1) {
+                curStart = i;
+            } else if (braceDepth == 2 && targetDepth != 1) {
+                targetDepth = 2;
+                curStart = i;
+            }
+        } else if (c == '}') {
+            if (braceDepth > 0) {
+                if ((targetDepth == 2 && braceDepth == 2) || (targetDepth != 2 && braceDepth == 1)) {
+                    if (curStart != std::string_view::npos) {
+                        objSpans.emplace_back(curStart, i);
+                        curStart = std::string_view::npos;
+                    }
+                }
+                --braceDepth;
+            }
+        }
+    }
+
+    for (const auto& [objStart, objEnd] : objSpans) {
         std::string_view objChunk = jsonStr.substr(objStart, objEnd - objStart + 1);
         std::string id = extractJsonString(objChunk, "id");
         std::string name = extractJsonString(objChunk, "name");
 
-        if (!id.empty() && !name.empty()) {
+        if (isSafeWsaPackageId(id) && !name.empty()) {
             WsaPackageManifest manifest{
                 .id = id,
                 .name = name,
@@ -498,7 +597,6 @@ bool WsaCatalog::loadFromJsonString(std::string_view jsonStr) {
             }
             ++loadedCount;
         }
-        pos = objEnd + 1;
     }
     return loadedCount > 0;
 }

@@ -17,6 +17,7 @@
 #include <memory>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 
 namespace surshell {
 
@@ -120,6 +121,20 @@ struct Size {
     constexpr bool operator==(const Size& other) const noexcept = default;
 };
 
+[[nodiscard]] constexpr int32_t clampToInt32(int64_t v) noexcept {
+    constexpr int64_t kMin = static_cast<int64_t>(std::numeric_limits<int32_t>::min());
+    constexpr int64_t kMax = static_cast<int64_t>(std::numeric_limits<int32_t>::max());
+    return static_cast<int32_t>(v < kMin ? kMin : (v > kMax ? kMax : v));
+}
+
+[[nodiscard]] constexpr int32_t satAdd32(int32_t a, int32_t b) noexcept {
+    return clampToInt32(static_cast<int64_t>(a) + static_cast<int64_t>(b));
+}
+
+[[nodiscard]] constexpr int32_t satSub32(int32_t a, int32_t b) noexcept {
+    return clampToInt32(static_cast<int64_t>(a) - static_cast<int64_t>(b));
+}
+
 struct Rect {
     int32_t x{0};
     int32_t y{0};
@@ -128,52 +143,72 @@ struct Rect {
 
     [[nodiscard]] constexpr int32_t left() const noexcept { return x; }
     [[nodiscard]] constexpr int32_t top() const noexcept { return y; }
-    [[nodiscard]] constexpr int32_t right() const noexcept { return x + width; }
-    [[nodiscard]] constexpr int32_t bottom() const noexcept { return y + height; }
-    [[nodiscard]] constexpr int32_t centerX() const noexcept { return x + width / 2; }
-    [[nodiscard]] constexpr int32_t centerY() const noexcept { return y + height / 2; }
-    [[nodiscard]] constexpr Point center() const noexcept { return Point{x + width / 2, y + height / 2}; }
+    [[nodiscard]] constexpr int32_t right() const noexcept { return satAdd32(x, width); }
+    [[nodiscard]] constexpr int32_t bottom() const noexcept { return satAdd32(y, height); }
+    [[nodiscard]] constexpr int64_t right64() const noexcept { return static_cast<int64_t>(x) + static_cast<int64_t>(width); }
+    [[nodiscard]] constexpr int64_t bottom64() const noexcept { return static_cast<int64_t>(y) + static_cast<int64_t>(height); }
+    [[nodiscard]] constexpr int32_t centerX() const noexcept { return clampToInt32(static_cast<int64_t>(x) + static_cast<int64_t>(width) / 2); }
+    [[nodiscard]] constexpr int32_t centerY() const noexcept { return clampToInt32(static_cast<int64_t>(y) + static_cast<int64_t>(height) / 2); }
+    [[nodiscard]] constexpr Point center() const noexcept { return Point{centerX(), centerY()}; }
 
     [[nodiscard]] constexpr bool empty() const noexcept {
         return width <= 0 || height <= 0;
     }
 
     [[nodiscard]] constexpr bool contains(Point pt) const noexcept {
-        return pt.x >= x && pt.x < (x + width) &&
-               pt.y >= y && pt.y < (y + height);
+        return contains(pt.x, pt.y);
     }
 
     [[nodiscard]] constexpr bool contains(int32_t px, int32_t py) const noexcept {
-        return px >= x && px < (x + width) &&
-               py >= y && py < (y + height);
+        if (empty()) return false;
+        const int64_t x64 = static_cast<int64_t>(px);
+        const int64_t y64 = static_cast<int64_t>(py);
+        return x64 >= static_cast<int64_t>(x) && x64 < right64() &&
+               y64 >= static_cast<int64_t>(y) && y64 < bottom64();
     }
 
     [[nodiscard]] constexpr bool intersects(const Rect& other) const noexcept {
-        return x < other.right() && right() > other.x &&
-               y < other.bottom() && bottom() > other.y;
+        if (empty() || other.empty()) return false;
+        return static_cast<int64_t>(x) < other.right64() && right64() > static_cast<int64_t>(other.x) &&
+               static_cast<int64_t>(y) < other.bottom64() && bottom64() > static_cast<int64_t>(other.y);
     }
 
     [[nodiscard]] Rect intersectWith(const Rect& other) const noexcept {
-        const int32_t nx = std::max(x, other.x);
-        const int32_t ny = std::max(y, other.y);
-        const int32_t nr = std::min(right(), other.right());
-        const int32_t nb = std::min(bottom(), other.bottom());
+        if (empty() || other.empty()) return Rect{0, 0, 0, 0};
+        const int64_t nx = std::max<int64_t>(x, other.x);
+        const int64_t ny = std::max<int64_t>(y, other.y);
+        const int64_t nr = std::min<int64_t>(right64(), other.right64());
+        const int64_t nb = std::min<int64_t>(bottom64(), other.bottom64());
         if (nr > nx && nb > ny) {
-            return Rect{nx, ny, nr - nx, nb - ny};
+            return Rect{clampToInt32(nx), clampToInt32(ny), clampToInt32(nr - nx), clampToInt32(nb - ny)};
         }
         return Rect{0, 0, 0, 0};
     }
 
     [[nodiscard]] Rect inflate(int32_t dx, int32_t dy) const noexcept {
-        return Rect{x - dx, y - dy, width + dx * 2, height + dy * 2};
+        const int64_t dx64 = static_cast<int64_t>(dx);
+        const int64_t dy64 = static_cast<int64_t>(dy);
+        return Rect{
+            clampToInt32(static_cast<int64_t>(x) - dx64),
+            clampToInt32(static_cast<int64_t>(y) - dy64),
+            clampToInt32(static_cast<int64_t>(width) + dx64 * 2),
+            clampToInt32(static_cast<int64_t>(height) + dy64 * 2)
+        };
     }
 
     [[nodiscard]] Rect deflate(int32_t dx, int32_t dy) const noexcept {
-        return Rect{x + dx, y + dy, std::max(0, width - dx * 2), std::max(0, height - dy * 2)};
+        const int64_t dx64 = static_cast<int64_t>(dx);
+        const int64_t dy64 = static_cast<int64_t>(dy);
+        return Rect{
+            clampToInt32(static_cast<int64_t>(x) + dx64),
+            clampToInt32(static_cast<int64_t>(y) + dy64),
+            clampToInt32(std::max<int64_t>(0, static_cast<int64_t>(width) - dx64 * 2)),
+            clampToInt32(std::max<int64_t>(0, static_cast<int64_t>(height) - dy64 * 2))
+        };
     }
 
     [[nodiscard]] Rect offset(int32_t dx, int32_t dy) const noexcept {
-        return Rect{x + dx, y + dy, width, height};
+        return Rect{satAdd32(x, dx), satAdd32(y, dy), width, height};
     }
 
     constexpr bool operator==(const Rect& other) const noexcept = default;

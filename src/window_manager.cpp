@@ -9,34 +9,44 @@
 
 namespace surshell {
 
+namespace {
+constexpr int32_t kMaxClientSurfaceDim = 4096;
+
+int32_t clampSurfaceDim(int64_t v) noexcept {
+    return static_cast<int32_t>(std::clamp<int64_t>(v, 10, kMaxClientSurfaceDim));
+}
+} // namespace
+
 Rect WindowFrame::captionBounds() const noexcept {
     const auto& metrics = ThemeManager::instance().metrics();
-    return Rect{currentBounds.x, currentBounds.y, currentBounds.width, metrics.captionHeight};
+    return Rect{currentBounds.x, currentBounds.y, std::max(0, currentBounds.width), metrics.captionHeight};
 }
 
 Rect WindowFrame::minButtonBounds() const noexcept {
     const auto& metrics = ThemeManager::instance().metrics();
-    return Rect{currentBounds.right() - 96, currentBounds.y + 4, 28, metrics.captionHeight - 8};
+    return Rect{satSub32(currentBounds.right(), 96), satAdd32(currentBounds.y, 4), 28, std::max(0, metrics.captionHeight - 8)};
 }
 
 Rect WindowFrame::maxButtonBounds() const noexcept {
     const auto& metrics = ThemeManager::instance().metrics();
-    return Rect{currentBounds.right() - 64, currentBounds.y + 4, 28, metrics.captionHeight - 8};
+    return Rect{satSub32(currentBounds.right(), 64), satAdd32(currentBounds.y, 4), 28, std::max(0, metrics.captionHeight - 8)};
 }
 
 Rect WindowFrame::closeButtonBounds() const noexcept {
     const auto& metrics = ThemeManager::instance().metrics();
-    return Rect{currentBounds.right() - 32, currentBounds.y + 4, 28, metrics.captionHeight - 8};
+    return Rect{satSub32(currentBounds.right(), 32), satAdd32(currentBounds.y, 4), 28, std::max(0, metrics.captionHeight - 8)};
 }
 
 Rect WindowFrame::clientAreaBounds() const noexcept {
     const auto& metrics = ThemeManager::instance().metrics();
-    const int32_t b = metrics.windowBorderWidth;
+    const int64_t b = static_cast<int64_t>(metrics.windowBorderWidth);
+    const int64_t cw = std::max<int64_t>(0, static_cast<int64_t>(currentBounds.width) - (b * 2));
+    const int64_t ch = std::max<int64_t>(0, static_cast<int64_t>(currentBounds.height) - static_cast<int64_t>(metrics.captionHeight) - b);
     return Rect{
-        currentBounds.x + b,
-        currentBounds.y + metrics.captionHeight,
-        currentBounds.width - (b * 2),
-        currentBounds.height - metrics.captionHeight - b
+        satAdd32(currentBounds.x, metrics.windowBorderWidth),
+        satAdd32(currentBounds.y, metrics.captionHeight),
+        clampToInt32(cw),
+        clampToInt32(ch)
     };
 }
 
@@ -48,13 +58,15 @@ HitTestResult WindowFrame::hitTest(Point pt) const noexcept {
     if (maxButtonBounds().contains(pt)) return HitTestResult::MaxButton;
     if (minButtonBounds().contains(pt)) return HitTestResult::MinButton;
 
-    // Resizing borders (only in Normal state)
+    // Resizing borders (only in Normal state, using int64_t to prevent INT32_MIN/MAX overflow UB)
     if (state == WindowState::Normal) {
-        constexpr int32_t BORDER_RESIZE = 5;
-        const bool onLeft = (pt.x <= currentBounds.x + BORDER_RESIZE);
-        const bool onRight = (pt.x >= currentBounds.right() - BORDER_RESIZE);
-        const bool onTop = (pt.y <= currentBounds.y + BORDER_RESIZE);
-        const bool onBottom = (pt.y >= currentBounds.bottom() - BORDER_RESIZE);
+        constexpr int64_t BORDER_RESIZE = 5;
+        const int64_t px = static_cast<int64_t>(pt.x);
+        const int64_t py = static_cast<int64_t>(pt.y);
+        const bool onLeft = (px <= static_cast<int64_t>(currentBounds.x) + BORDER_RESIZE);
+        const bool onRight = (px >= currentBounds.right64() - BORDER_RESIZE);
+        const bool onTop = (py <= static_cast<int64_t>(currentBounds.y) + BORDER_RESIZE);
+        const bool onBottom = (py >= currentBounds.bottom64() - BORDER_RESIZE);
 
         if (onTop && onLeft) return HitTestResult::BorderTopLeft;
         if (onTop && onRight) return HitTestResult::BorderTopRight;
@@ -82,18 +94,26 @@ void WindowManager::setScreenSize(uint32_t width, uint32_t height, int32_t taskb
     screenHeight_ = height;
     taskbarHeight_ = taskbarHeight;
 
-    // Re-clamp maximized and snapped windows to new workspace
+    // Snapshot window IDs and states so re-entrant callbacks inside snapWindow cannot invalidate iterators
+    std::vector<std::pair<uint32_t, WindowState>> snapTargets;
+    snapTargets.reserve(windows_.size());
     for (auto& win : windows_) {
         if (win->state == WindowState::Maximized) {
             win->currentBounds = availableWorkspace();
         } else if (win->state != WindowState::Normal && win->state != WindowState::Minimized) {
-            snapWindow(win->id, win->state);
+            snapTargets.emplace_back(win->id, win->state);
         }
+    }
+    for (const auto& [wid, st] : snapTargets) {
+        snapWindow(wid, st, false);
     }
 }
 
 Rect WindowManager::availableWorkspace() const noexcept {
-    return Rect{0, 0, static_cast<int32_t>(screenWidth_), static_cast<int32_t>(screenHeight_) - taskbarHeight_};
+    const int64_t sw = std::min<int64_t>(static_cast<int64_t>(screenWidth_), std::numeric_limits<int32_t>::max());
+    const int64_t sh = std::min<int64_t>(static_cast<int64_t>(screenHeight_), std::numeric_limits<int32_t>::max());
+    const int64_t tb = std::clamp<int64_t>(taskbarHeight_, 0, sh);
+    return Rect{0, 0, static_cast<int32_t>(std::max<int64_t>(0, sw)), static_cast<int32_t>(std::max<int64_t>(0, sh - tb))};
 }
 
 uint32_t WindowManager::createWindow(std::string title, Rect bounds, std::string glyph, IconId iconId) {
@@ -110,9 +130,9 @@ uint32_t WindowManager::createWindow(std::string title, Rect bounds, std::string
     win->isVisible = true;
 
     const auto& metrics = ThemeManager::instance().metrics();
-    const int32_t clientW = std::max(10, bounds.width - metrics.windowBorderWidth * 2);
-    const int32_t clientH = std::max(10, bounds.height - metrics.captionHeight - metrics.windowBorderWidth);
-    win->clientSurface.resize(clientW, clientH, Color{10, 14, 22, 255});
+    const int32_t clientW = clampSurfaceDim(static_cast<int64_t>(bounds.width) - static_cast<int64_t>(metrics.windowBorderWidth) * 2);
+    const int32_t clientH = clampSurfaceDim(static_cast<int64_t>(bounds.height) - static_cast<int64_t>(metrics.captionHeight) - static_cast<int64_t>(metrics.windowBorderWidth));
+    win->clientSurface.resize(static_cast<uint32_t>(clientW), static_cast<uint32_t>(clientH), Color{10, 14, 22, 255});
 
     windows_.push_back(std::move(win));
     setWindowActive(id);
@@ -121,19 +141,40 @@ uint32_t WindowManager::createWindow(std::string title, Rect bounds, std::string
 }
 
 void WindowManager::closeWindow(uint32_t windowId) {
-    std::erase_if(windows_, [&](const std::unique_ptr<WindowFrame>& w) { return w->id == windowId; });
+    const size_t removed = std::erase_if(windows_, [&](const std::unique_ptr<WindowFrame>& w) { return w->id == windowId; });
+    if (removed == 0) return;
 
     if (snapFlyoutWindowId_ == windowId) {
         hideSnapFlyout();
     }
+    if (interactingWindowId_ == windowId) {
+        isDragging_ = false;
+        isResizing_ = false;
+        interactingWindowId_ = 0;
+        resizeEdge_ = HitTestResult::None;
+        activeSnapPreview_.reset();
+        pendingSnapState_.reset();
+    }
+    std::erase_if(snapAssistCards_, [&](const SnapAssistCard& c) { return c.windowId == windowId; });
+    if (snapAssistCards_.empty()) {
+        isSnapAssistActive_ = false;
+    }
+    std::erase(shakeMinimizedWindows_, windowId);
 
     if (closedCb_) {
         closedCb_(windowId);
     }
 
-    // Activate the top window
+    // Activate the top remaining visible window (or back window if all minimized)
     if (!windows_.empty()) {
-        setWindowActive(windows_.back()->id);
+        uint32_t nextFocus = windows_.back()->id;
+        for (auto it = windows_.rbegin(); it != windows_.rend(); ++it) {
+            if ((*it)->isVisible && (*it)->state != WindowState::Minimized) {
+                nextFocus = (*it)->id;
+                break;
+            }
+        }
+        setWindowActive(nextFocus);
     } else {
         activeWindowId_.reset();
     }
@@ -166,14 +207,25 @@ void WindowManager::bringToFront(uint32_t windowId) {
 }
 
 void WindowManager::setWindowActive(uint32_t windowId) {
+    if (!findWindow(windowId)) return;
+
     activeWindowId_ = windowId;
     bringToFront(windowId);
 
+    // Snapshot callback notifications so re-entrant callbacks cannot invalidate windows_ iterators
+    struct StateNotify { uint32_t id; WindowState state; bool active; };
+    std::vector<StateNotify> notifications;
+    notifications.reserve(windows_.size());
     for (auto& win : windows_) {
         const bool active = (win->id == windowId);
         win->isActive = active;
         if (stateChangedCb_) {
-            stateChangedCb_(win->id, win->state, active);
+            notifications.push_back(StateNotify{win->id, win->state, active});
+        }
+    }
+    if (stateChangedCb_) {
+        for (const auto& n : notifications) {
+            stateChangedCb_(n.id, n.state, n.active);
         }
     }
 }
@@ -196,12 +248,14 @@ void WindowManager::setWindowState(uint32_t windowId, WindowState state) {
 
     if (state != WindowState::Minimized) {
         const Rect cab = win->clientAreaBounds();
-        if (cab.width > 0 && cab.height > 0 &&
-            (win->clientSurface.width() != static_cast<uint32_t>(cab.width) ||
-             win->clientSurface.height() != static_cast<uint32_t>(cab.height))) {
-            win->clientSurface.resize(cab.width, cab.height);
-            if (win->content) {
-                win->content->render(win->clientSurface);
+        if (cab.width > 0 && cab.height > 0) {
+            const uint32_t targetW = static_cast<uint32_t>(clampSurfaceDim(cab.width));
+            const uint32_t targetH = static_cast<uint32_t>(clampSurfaceDim(cab.height));
+            if (win->clientSurface.width() != targetW || win->clientSurface.height() != targetH) {
+                win->clientSurface.resize(targetW, targetH);
+                if (win->content) {
+                    win->content->render(win->clientSurface);
+                }
             }
         }
     }
@@ -252,42 +306,45 @@ void WindowManager::snapWindow(uint32_t windowId, WindowState snapState, bool tr
     win->state = snapState;
     win->isVisible = true;
 
+    const int32_t priW = static_cast<int32_t>((static_cast<int64_t>(ws.width) * 2) / 3);
     switch (snapState) {
         case WindowState::SnappedLeft:
             win->currentBounds = Rect{ws.x, ws.y, halfWidth, ws.height};
             break;
         case WindowState::SnappedRight:
-            win->currentBounds = Rect{ws.x + halfWidth, ws.y, halfWidth, ws.height};
+            win->currentBounds = Rect{satAdd32(ws.x, halfWidth), ws.y, halfWidth, ws.height};
             break;
         case WindowState::SnappedPriorityLeft: // 67% left
-            win->currentBounds = Rect{ws.x, ws.y, ws.width * 2 / 3, ws.height};
+            win->currentBounds = Rect{ws.x, ws.y, priW, ws.height};
             break;
         case WindowState::SnappedSidebarRight: // 33% right
-            win->currentBounds = Rect{ws.x + ws.width * 2 / 3, ws.y, ws.width - ws.width * 2 / 3, ws.height};
+            win->currentBounds = Rect{satAdd32(ws.x, priW), ws.y, std::max(0, ws.width - priW), ws.height};
             break;
         case WindowState::SnappedTopLeft:
             win->currentBounds = Rect{ws.x, ws.y, halfWidth, halfHeight};
             break;
         case WindowState::SnappedTopRight:
-            win->currentBounds = Rect{ws.x + halfWidth, ws.y, halfWidth, halfHeight};
+            win->currentBounds = Rect{satAdd32(ws.x, halfWidth), ws.y, halfWidth, halfHeight};
             break;
         case WindowState::SnappedBottomLeft:
-            win->currentBounds = Rect{ws.x, ws.y + halfHeight, halfWidth, halfHeight};
+            win->currentBounds = Rect{ws.x, satAdd32(ws.y, halfHeight), halfWidth, halfHeight};
             break;
         case WindowState::SnappedBottomRight:
-            win->currentBounds = Rect{ws.x + halfWidth, ws.y + halfHeight, halfWidth, halfHeight};
+            win->currentBounds = Rect{satAdd32(ws.x, halfWidth), satAdd32(ws.y, halfHeight), halfWidth, halfHeight};
             break;
         default:
             break;
     }
 
     const Rect cab = win->clientAreaBounds();
-    if (cab.width > 0 && cab.height > 0 &&
-        (win->clientSurface.width() != static_cast<uint32_t>(cab.width) ||
-         win->clientSurface.height() != static_cast<uint32_t>(cab.height))) {
-        win->clientSurface.resize(cab.width, cab.height);
-        if (win->content) {
-            win->content->render(win->clientSurface);
+    if (cab.width > 0 && cab.height > 0) {
+        const uint32_t targetW = static_cast<uint32_t>(clampSurfaceDim(cab.width));
+        const uint32_t targetH = static_cast<uint32_t>(clampSurfaceDim(cab.height));
+        if (win->clientSurface.width() != targetW || win->clientSurface.height() != targetH) {
+            win->clientSurface.resize(targetW, targetH);
+            if (win->content) {
+                win->content->render(win->clientSurface);
+            }
         }
     }
 
@@ -424,6 +481,9 @@ void WindowManager::triggerAeroShake(uint32_t activeWinId) {
     auto* activeWin = findWindow(activeWinId);
     if (!activeWin) return;
 
+    struct ShakeNotify { uint32_t id; WindowState state; bool active; };
+    std::vector<ShakeNotify> notifications;
+
     if (shakeMinimizedWindows_.empty()) {
         for (auto& win : windows_) {
             if (win->id != activeWinId && win->isVisible && win->state != WindowState::Minimized) {
@@ -432,22 +492,29 @@ void WindowManager::triggerAeroShake(uint32_t activeWinId) {
                 win->isVisible = false;
                 win->isActive = false;
                 if (stateChangedCb_) {
-                    stateChangedCb_(win->id, win->state, false);
+                    notifications.push_back(ShakeNotify{win->id, win->state, false});
                 }
             }
         }
     } else {
-        for (uint32_t wid : shakeMinimizedWindows_) {
+        auto toRestore = std::move(shakeMinimizedWindows_);
+        shakeMinimizedWindows_.clear();
+        for (uint32_t wid : toRestore) {
             auto* win = findWindow(wid);
             if (win) {
                 win->state = WindowState::Normal;
                 win->isVisible = true;
                 if (stateChangedCb_) {
-                    stateChangedCb_(win->id, win->state, win->isActive);
+                    notifications.push_back(ShakeNotify{win->id, win->state, win->isActive});
                 }
             }
         }
-        shakeMinimizedWindows_.clear();
+    }
+
+    if (stateChangedCb_) {
+        for (const auto& n : notifications) {
+            stateChangedCb_(n.id, n.state, n.active);
+        }
     }
 }
 
@@ -467,14 +534,14 @@ void WindowManager::buildSnapZones(Point anchor) {
     snapZones_.clear();
     const int32_t flyoutW = 280;
     const int32_t flyoutH = 110;
-    snapFlyoutBounds_ = Rect{anchor.x - flyoutW / 2, anchor.y, flyoutW, flyoutH};
+    snapFlyoutBounds_ = Rect{satSub32(anchor.x, flyoutW / 2), anchor.y, flyoutW, flyoutH};
 
     const Rect ws = availableWorkspace();
-    if (snapFlyoutBounds_.right() > ws.right() - 8) {
-        snapFlyoutBounds_.x = ws.right() - flyoutW - 8;
+    if (snapFlyoutBounds_.right64() > ws.right64() - 8) {
+        snapFlyoutBounds_.x = clampToInt32(ws.right64() - flyoutW - 8);
     }
-    if (snapFlyoutBounds_.x < ws.x + 8) {
-        snapFlyoutBounds_.x = ws.x + 8;
+    if (snapFlyoutBounds_.x < satAdd32(ws.x, 8)) {
+        snapFlyoutBounds_.x = satAdd32(ws.x, 8);
     }
 
     // Card 1: 50 / 50 Split
@@ -616,7 +683,7 @@ bool WindowManager::onMouseDown(Point pt, MouseButton button) {
         if (hit == HitTestResult::Client) {
             if (targetWin->content) {
                 const Rect cab = targetWin->clientAreaBounds();
-                const Point localPt{pt.x - cab.x, pt.y - cab.y};
+                const Point localPt{satSub32(pt.x, cab.x), satSub32(pt.y, cab.y)};
                 if (targetWin->content->onMouseDown(localPt, button)) {
                     targetWin->content->render(targetWin->clientSurface);
                 }
@@ -659,10 +726,10 @@ bool WindowManager::onMouseMove(Point pt) {
     if (isDragging_) {
         auto* win = findWindow(interactingWindowId_);
         if (win) {
-            // Live mouse shake detection for Sovereign Aero Shake
-            const int32_t deltaX = pt.x - shakeTracker_.lastX;
-            if (std::abs(deltaX) > 20) {
-                const int32_t dir = (deltaX > 0) ? 1 : -1;
+            // Live mouse shake detection for Sovereign Aero Shake (int64_t prevents INT32_MIN abs/sub UB)
+            const int64_t deltaX64 = static_cast<int64_t>(pt.x) - static_cast<int64_t>(shakeTracker_.lastX);
+            if (deltaX64 > 20 || deltaX64 < -20) {
+                const int32_t dir = (deltaX64 > 0) ? 1 : -1;
                 if (shakeTracker_.lastDirection != 0 && dir != shakeTracker_.lastDirection) {
                     shakeTracker_.reversalCount++;
                     if (shakeTracker_.reversalCount >= 3) {
@@ -674,8 +741,16 @@ bool WindowManager::onMouseMove(Point pt) {
                 shakeTracker_.lastX = pt.x;
             }
 
-            const int32_t dx = pt.x - dragStartMouse_.x;
-            const int32_t dy = pt.y - dragStartMouse_.y;
+            // Re-lookup in case triggerAeroShake callback modified windows_
+            win = findWindow(interactingWindowId_);
+            if (!win) {
+                isDragging_ = false;
+                interactingWindowId_ = 0;
+                return true;
+            }
+
+            const int64_t dx64 = static_cast<int64_t>(pt.x) - static_cast<int64_t>(dragStartMouse_.x);
+            const int64_t dy64 = static_cast<int64_t>(pt.y) - static_cast<int64_t>(dragStartMouse_.y);
 
             if (win->state != WindowState::Normal) {
                 win->state = WindowState::Normal;
@@ -683,37 +758,41 @@ bool WindowManager::onMouseMove(Point pt) {
                 win->currentBounds.height = win->normalBounds.height;
             }
 
-            win->currentBounds.x = dragStartWindowBounds_.x + dx;
-            win->currentBounds.y = dragStartWindowBounds_.y + dy;
+            win->currentBounds.x = clampToInt32(static_cast<int64_t>(dragStartWindowBounds_.x) + dx64);
+            win->currentBounds.y = clampToInt32(static_cast<int64_t>(dragStartWindowBounds_.y) + dy64);
             win->normalBounds = win->currentBounds;
 
             // Live Aero Snap Docking Silhouette Check
             const Rect ws = availableWorkspace();
             const int32_t halfW = ws.width / 2;
             const int32_t halfH = ws.height / 2;
-            const int32_t edgeThreshold = 12;
-            const int32_t cornerThreshold = 36;
+            const int64_t edgeThreshold = 12;
+            const int64_t cornerThreshold = 36;
+            const int64_t px64 = static_cast<int64_t>(pt.x);
+            const int64_t py64 = static_cast<int64_t>(pt.y);
+            const int64_t screenW64 = static_cast<int64_t>(ws.width);
+            const int64_t wsBottom64 = ws.bottom64();
 
-            if (pt.x <= cornerThreshold && pt.y <= cornerThreshold) {
+            if (px64 <= cornerThreshold && py64 <= cornerThreshold) {
                 activeSnapPreview_ = Rect{ws.x, ws.y, halfW, halfH};
                 pendingSnapState_ = WindowState::SnappedTopLeft;
-            } else if (pt.x >= static_cast<int32_t>(screenWidth_) - cornerThreshold && pt.y <= cornerThreshold) {
-                activeSnapPreview_ = Rect{ws.x + halfW, ws.y, halfW, halfH};
+            } else if (px64 >= screenW64 - cornerThreshold && py64 <= cornerThreshold) {
+                activeSnapPreview_ = Rect{satAdd32(ws.x, halfW), ws.y, halfW, halfH};
                 pendingSnapState_ = WindowState::SnappedTopRight;
-            } else if (pt.x <= cornerThreshold && pt.y >= ws.bottom() - cornerThreshold) {
-                activeSnapPreview_ = Rect{ws.x, ws.y + halfH, halfW, halfH};
+            } else if (px64 <= cornerThreshold && py64 >= wsBottom64 - cornerThreshold) {
+                activeSnapPreview_ = Rect{ws.x, satAdd32(ws.y, halfH), halfW, halfH};
                 pendingSnapState_ = WindowState::SnappedBottomLeft;
-            } else if (pt.x >= static_cast<int32_t>(screenWidth_) - cornerThreshold && pt.y >= ws.bottom() - cornerThreshold) {
-                activeSnapPreview_ = Rect{ws.x + halfW, ws.y + halfH, halfW, halfH};
+            } else if (px64 >= screenW64 - cornerThreshold && py64 >= wsBottom64 - cornerThreshold) {
+                activeSnapPreview_ = Rect{satAdd32(ws.x, halfW), satAdd32(ws.y, halfH), halfW, halfH};
                 pendingSnapState_ = WindowState::SnappedBottomRight;
-            } else if (pt.y <= edgeThreshold) {
+            } else if (py64 <= edgeThreshold) {
                 activeSnapPreview_ = ws;
                 pendingSnapState_ = WindowState::Maximized;
-            } else if (pt.x <= edgeThreshold) {
+            } else if (px64 <= edgeThreshold) {
                 activeSnapPreview_ = Rect{ws.x, ws.y, halfW, ws.height};
                 pendingSnapState_ = WindowState::SnappedLeft;
-            } else if (pt.x >= static_cast<int32_t>(screenWidth_) - edgeThreshold) {
-                activeSnapPreview_ = Rect{ws.x + halfW, ws.y, halfW, ws.height};
+            } else if (px64 >= screenW64 - edgeThreshold) {
+                activeSnapPreview_ = Rect{satAdd32(ws.x, halfW), ws.y, halfW, ws.height};
                 pendingSnapState_ = WindowState::SnappedRight;
             } else {
                 activeSnapPreview_.reset();
@@ -726,28 +805,34 @@ bool WindowManager::onMouseMove(Point pt) {
     if (isResizing_) {
         auto* win = findWindow(interactingWindowId_);
         if (win) {
-            const int32_t dx = pt.x - dragStartMouse_.x;
-            const int32_t dy = pt.y - dragStartMouse_.y;
+            const int64_t dx64 = static_cast<int64_t>(pt.x) - static_cast<int64_t>(dragStartMouse_.x);
+            const int64_t dy64 = static_cast<int64_t>(pt.y) - static_cast<int64_t>(dragStartMouse_.y);
             Rect nb = dragStartWindowBounds_;
+            const int64_t startRight = dragStartWindowBounds_.right64();
+            const int64_t startBottom = dragStartWindowBounds_.bottom64();
 
             switch (resizeEdge_) {
                 case HitTestResult::BorderRight:
-                    nb.width = std::max(200, dragStartWindowBounds_.width + dx);
+                    nb.width = clampToInt32(std::max<int64_t>(200, static_cast<int64_t>(dragStartWindowBounds_.width) + dx64));
                     break;
                 case HitTestResult::BorderBottom:
-                    nb.height = std::max(120, dragStartWindowBounds_.height + dy);
+                    nb.height = clampToInt32(std::max<int64_t>(120, static_cast<int64_t>(dragStartWindowBounds_.height) + dy64));
                     break;
-                case HitTestResult::BorderLeft:
-                    nb.x = std::min(dragStartWindowBounds_.right() - 200, dragStartWindowBounds_.x + dx);
-                    nb.width = dragStartWindowBounds_.right() - nb.x;
+                case HitTestResult::BorderLeft: {
+                    const int64_t nx = std::min<int64_t>(startRight - 200, static_cast<int64_t>(dragStartWindowBounds_.x) + dx64);
+                    nb.x = clampToInt32(nx);
+                    nb.width = clampToInt32(std::max<int64_t>(200, startRight - nx));
                     break;
-                case HitTestResult::BorderTop:
-                    nb.y = std::min(dragStartWindowBounds_.bottom() - 120, dragStartWindowBounds_.y + dy);
-                    nb.height = dragStartWindowBounds_.bottom() - nb.y;
+                }
+                case HitTestResult::BorderTop: {
+                    const int64_t ny = std::min<int64_t>(startBottom - 120, static_cast<int64_t>(dragStartWindowBounds_.y) + dy64);
+                    nb.y = clampToInt32(ny);
+                    nb.height = clampToInt32(std::max<int64_t>(120, startBottom - ny));
                     break;
+                }
                 case HitTestResult::BorderBottomRight:
-                    nb.width = std::max(200, dragStartWindowBounds_.width + dx);
-                    nb.height = std::max(120, dragStartWindowBounds_.height + dy);
+                    nb.width = clampToInt32(std::max<int64_t>(200, static_cast<int64_t>(dragStartWindowBounds_.width) + dx64));
+                    nb.height = clampToInt32(std::max<int64_t>(120, static_cast<int64_t>(dragStartWindowBounds_.height) + dy64));
                     break;
                 default:
                     break;
@@ -756,14 +841,16 @@ bool WindowManager::onMouseMove(Point pt) {
             win->currentBounds = nb;
             win->normalBounds = nb;
 
-            // Resize client surface if needed
+            // Resize client surface safely with bounded upper dimension cap
             const Rect cab = win->clientAreaBounds();
-            if (cab.width > 0 && cab.height > 0 &&
-                (win->clientSurface.width() != static_cast<uint32_t>(cab.width) ||
-                 win->clientSurface.height() != static_cast<uint32_t>(cab.height))) {
-                win->clientSurface.resize(cab.width, cab.height);
-                if (win->content) {
-                    win->content->render(win->clientSurface);
+            if (cab.width > 0 && cab.height > 0) {
+                const uint32_t targetW = static_cast<uint32_t>(clampSurfaceDim(cab.width));
+                const uint32_t targetH = static_cast<uint32_t>(clampSurfaceDim(cab.height));
+                if (win->clientSurface.width() != targetW || win->clientSurface.height() != targetH) {
+                    win->clientSurface.resize(targetW, targetH);
+                    if (win->content) {
+                        win->content->render(win->clientSurface);
+                    }
                 }
             }
         }
@@ -775,7 +862,7 @@ bool WindowManager::onMouseMove(Point pt) {
         auto* win = findWindow(*activeWindowId_);
         if (win && win->content && win->clientAreaBounds().contains(pt)) {
             const Rect cab = win->clientAreaBounds();
-            const Point localPt{pt.x - cab.x, pt.y - cab.y};
+            const Point localPt{satSub32(pt.x, cab.x), satSub32(pt.y, cab.y)};
             if (win->content->onMouseMove(localPt)) {
                 win->content->render(win->clientSurface);
             }
@@ -807,7 +894,7 @@ bool WindowManager::onMouseUp(Point pt, MouseButton button) {
         auto* win = findWindow(*activeWindowId_);
         if (win && win->content && win->clientAreaBounds().contains(pt)) {
             const Rect cab = win->clientAreaBounds();
-            const Point localPt{pt.x - cab.x, pt.y - cab.y};
+            const Point localPt{satSub32(pt.x, cab.x), satSub32(pt.y, cab.y)};
             if (win->content->onMouseUp(localPt, button)) {
                 win->content->render(win->clientSurface);
                 return true;
@@ -833,7 +920,7 @@ bool WindowManager::onDoubleClick(Point pt) {
             auto* targetWin = findWindow(targetId);
             if (targetWin && targetWin->content) {
                 const Rect cab = targetWin->clientAreaBounds();
-                const Point localPt{pt.x - cab.x, pt.y - cab.y};
+                const Point localPt{satSub32(pt.x, cab.x), satSub32(pt.y, cab.y)};
                 if (targetWin->content->onDoubleClick(localPt)) {
                     targetWin->content->render(targetWin->clientSurface);
                     return true;
@@ -853,7 +940,7 @@ bool WindowManager::onMouseWheel(Point pt, int32_t delta) {
         if (win->clientAreaBounds().contains(pt)) {
             if (win->content) {
                 const Rect cab = win->clientAreaBounds();
-                const Point localPt{pt.x - cab.x, pt.y - cab.y};
+                const Point localPt{satSub32(pt.x, cab.x), satSub32(pt.y, cab.y)};
                 if (win->content->onMouseWheel(localPt, delta)) {
                     win->content->render(win->clientSurface);
                     return true;
@@ -925,9 +1012,11 @@ void WindowManager::render(Surface& surface) {
 
     // Sovereign Aero Peek: Render all visible windows as translucent glass silhouettes
     if (isAeroPeekActive_) {
+        const Rect peekSurfBounds{0, 0, static_cast<int32_t>(surface.width()), static_cast<int32_t>(surface.height())};
         for (const auto& win : windows_) {
             if (!win->isVisible || win->state == WindowState::Minimized) continue;
             const Rect bounds = win->currentBounds;
+            if (bounds.empty() || !bounds.inflate(32, 32).intersects(peekSurfBounds)) continue;
 
             // Translucent glass silhouette
             surface.drawDropShadow(bounds, 14, 0.40f);
@@ -939,17 +1028,19 @@ void WindowManager::render(Surface& surface) {
 
             // Window caption silhouette
             Rect capRect = win->captionBounds();
-            IconRenderer::draw(surface, win->iconId, Rect{capRect.x + 10, capRect.y + (capRect.height - 16) / 2, 16, 16}, Color::fromRgba(0, 212, 255, 200));
-            surface.drawString(capRect.x + 32, capRect.y + 10, win->title, Color::fromRgba(255, 255, 255, 180), 1);
+            IconRenderer::draw(surface, win->iconId, Rect{satAdd32(capRect.x, 10), satAdd32(capRect.y, (capRect.height - 16) / 2), 16, 16}, Color::fromRgba(0, 212, 255, 200));
+            surface.drawString(satAdd32(capRect.x, 32), satAdd32(capRect.y, 10), win->title, Color::fromRgba(255, 255, 255, 180), 1);
         }
         return;
     }
 
     // Render windows back-to-front
+    const Rect surfaceBounds{0, 0, static_cast<int32_t>(surface.width()), static_cast<int32_t>(surface.height())};
     for (const auto& win : windows_) {
         if (!win->isVisible || win->state == WindowState::Minimized) continue;
 
         const Rect bounds = win->currentBounds;
+        if (bounds.empty() || !bounds.inflate(32, 32).intersects(surfaceBounds)) continue;
 
         // 1. Window Drop Shadow (larger when active)
         const int32_t shadowR = win->isActive ? metrics.shadowRadius + 4 : metrics.shadowRadius;
@@ -970,10 +1061,10 @@ void WindowManager::render(Surface& surface) {
         }
 
         // Procedural Vector Icon in Caption
-        IconRenderer::draw(surface, win->iconId, Rect{capRect.x + 10, capRect.y + (capRect.height - 16) / 2, 16, 16}, palette.accentColor);
+        IconRenderer::draw(surface, win->iconId, Rect{satAdd32(capRect.x, 10), satAdd32(capRect.y, (capRect.height - 16) / 2), 16, 16}, palette.accentColor);
 
         // Window Title
-        surface.drawString(capRect.x + 32, capRect.y + 10, win->title, palette.textPrimary, 1);
+        surface.drawString(satAdd32(capRect.x, 32), satAdd32(capRect.y, 10), win->title, palette.textPrimary, 1);
 
         // 4. Caption Buttons: Minimize, Maximize, Close
         Rect minBtn = win->minButtonBounds();
@@ -982,23 +1073,23 @@ void WindowManager::render(Surface& surface) {
 
         // Minimize Button
         surface.drawRoundedRect(minBtn, metrics.buttonCornerRadius, Color::fromRgba(35, 48, 72, 180), true);
-        const int32_t minLineY = minBtn.y + minBtn.height / 2 + 2;
-        surface.fillRect(Rect{minBtn.x + 8, minLineY, minBtn.width - 16, 2}, palette.textSecondary);
+        const int32_t minLineY = satAdd32(minBtn.y, minBtn.height / 2 + 2);
+        surface.fillRect(Rect{satAdd32(minBtn.x, 8), minLineY, std::max(0, minBtn.width - 16), 2}, palette.textSecondary);
 
         // Maximize Button
         surface.drawRoundedRect(maxBtn, metrics.buttonCornerRadius, Color::fromRgba(35, 48, 72, 180), true);
-        surface.drawRect(Rect{maxBtn.x + 8, maxBtn.y + 7, maxBtn.width - 16, maxBtn.height - 14}, palette.textSecondary);
+        surface.drawRect(Rect{satAdd32(maxBtn.x, 8), satAdd32(maxBtn.y, 7), std::max(0, maxBtn.width - 16), std::max(0, maxBtn.height - 14)}, palette.textSecondary);
 
         // Close Button
         surface.drawRoundedRect(closeBtn, metrics.buttonCornerRadius, Color::fromRgba(180, 35, 45, 180), true);
-        const int32_t cx1 = closeBtn.x + 9;
-        const int32_t cy1 = closeBtn.y + 7;
-        const int32_t span = std::min(closeBtn.width - 18, closeBtn.height - 14);
+        const int32_t cx1 = satAdd32(closeBtn.x, 9);
+        const int32_t cy1 = satAdd32(closeBtn.y, 7);
+        const int32_t span = std::clamp(std::min(closeBtn.width - 18, closeBtn.height - 14), 0, 32);
         for (int32_t i = 0; i < span; ++i) {
-            surface.putPixel(cx1 + i, cy1 + i, Color::fromHex(0xFFFFFF));
-            surface.putPixel(cx1 + i + 1, cy1 + i, Color::fromHex(0xFFFFFF));
-            surface.putPixel(cx1 + span - 1 - i, cy1 + i, Color::fromHex(0xFFFFFF));
-            surface.putPixel(cx1 + span - i, cy1 + i, Color::fromHex(0xFFFFFF));
+            surface.putPixel(satAdd32(cx1, i), satAdd32(cy1, i), Color::fromHex(0xFFFFFF));
+            surface.putPixel(satAdd32(cx1, i + 1), satAdd32(cy1, i), Color::fromHex(0xFFFFFF));
+            surface.putPixel(satAdd32(cx1, span - 1 - i), satAdd32(cy1, i), Color::fromHex(0xFFFFFF));
+            surface.putPixel(satAdd32(cx1, span - i), satAdd32(cy1, i), Color::fromHex(0xFFFFFF));
         }
 
         // 5. Client Area

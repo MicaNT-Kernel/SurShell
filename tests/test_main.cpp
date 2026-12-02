@@ -7,6 +7,11 @@
 #include "surshell/winget.hpp"
 #include <iostream>
 #include <cassert>
+#include <cstring>
+#include <atomic>
+#include <limits>
+#include <random>
+#include <thread>
 #include <vector>
 #include <string>
 #include <fstream>
@@ -3522,6 +3527,413 @@ void Test_Hardening_And_Security_Regressions() {
     std::cout << "[TEST] Suite 41: Hardening, UB & Memory Safety Regression Suite PASSED.\n";
 }
 
+void Test_Wave9_WindowManager_Lifecycle_And_Reentrancy_Stress() {
+    std::cout << "[TEST] Running Suite 42: Wave-9 Window Manager Z-Order, Focus, Snap & Re-Entrant Callback Stress...\n";
+
+    // 1. Re-entrant callback iterator-invalidation regression test
+    {
+        surshell::WindowManager wm(1920, 1080, 48);
+        uint32_t w1 = wm.createWindow("Win1", surshell::Rect{50, 50, 400, 300});
+        uint32_t w2 = wm.createWindow("Win2", surshell::Rect{150, 100, 400, 300});
+        uint32_t w3 = wm.createWindow("Win3", surshell::Rect{250, 150, 400, 300});
+
+        bool reentered = false;
+        wm.setCallbacks(
+            [&](uint32_t wid, surshell::WindowState, bool) {
+                if (!reentered && wid == w1) {
+                    reentered = true;
+                    // Mutate windows_ vector during active stateChangedCb_ notification!
+                    uint32_t spawned = wm.createWindow("ReentrantChild", surshell::Rect{100, 100, 320, 240});
+                    wm.closeWindow(w3);
+                    (void)spawned;
+                }
+            },
+            nullptr
+        );
+        wm.setWindowActive(w1);
+        TEST_ASSERT(reentered, "Re-entrant callback executed without iterator invalidation");
+        TEST_ASSERT(wm.findWindow(w3) == nullptr, "Re-entrantly closed window removed cleanly");
+        TEST_ASSERT(wm.findWindow(w1) != nullptr && wm.findWindow(w2) != nullptr, "Surviving windows intact");
+
+        // Trigger re-entrant Aero Shake + setScreenSize
+        wm.snapWindow(w2, surshell::WindowState::SnappedLeft, false);
+        wm.setScreenSize(2560, 1440, 48);
+        wm.triggerAeroShake(w1);
+        wm.triggerAeroShake(w1);
+        wm.setCallbacks(nullptr, nullptr);
+    }
+
+    // 2. Non-existent ID focus guard & mid-interaction close cleanup
+    {
+        surshell::WindowManager wm(1920, 1080, 48);
+        const uint32_t wA = wm.createWindow("Alpha", surshell::Rect{100, 100, 480, 320});
+        const uint32_t wB = wm.createWindow("Beta", surshell::Rect{200, 140, 480, 320});
+        TEST_ASSERT(wm.activeWindowId() == wB, "Beta starts active");
+
+        // Invalid window ID must NOT steal focus or deactivate existing windows
+        wm.setWindowActive(0xDEADBEEFu);
+        TEST_ASSERT(wm.activeWindowId() == wB, "Non-existent ID did not corrupt activeWindowId_");
+        TEST_ASSERT(wm.findWindow(wB)->isActive, "Beta remains active");
+
+        // Double-close and closing non-existent ID must not crash or fire spurious callbacks
+        int closeCbCount = 0;
+        wm.setCallbacks(nullptr, [&](uint32_t) { ++closeCbCount; });
+        wm.closeWindow(999999u);
+        TEST_ASSERT(closeCbCount == 0, "Closing unknown window does not fire closedCb_");
+
+        // Start dragging Beta, activate Snap Flyout, then close Beta mid-drag
+        auto* betaPtr = wm.findWindow(wB);
+        wm.onMouseDown(betaPtr->captionBounds().center(), surshell::MouseButton::Left);
+        wm.onMouseMove(surshell::Point{5, 500}); // Triggers snap preview
+        wm.closeWindow(wB);
+        TEST_ASSERT(closeCbCount == 1, "Closing Beta fires closedCb_ once");
+        wm.closeWindow(wB);
+        TEST_ASSERT(closeCbCount == 1, "Double-closing Beta is a safe no-op");
+        TEST_ASSERT(!wm.activeSnapPreview().has_value(), "Closing dragged window clears snap preview");
+        // Subsequent mouse moves/ups must not dereference dangling interacting window
+        wm.onMouseMove(surshell::Point{400, 400});
+        wm.onMouseUp(surshell::Point{400, 400}, surshell::MouseButton::Left);
+        TEST_ASSERT(wm.activeWindowId() == wA, "Focus fell back cleanly to Alpha");
+        wm.setCallbacks(nullptr, nullptr);
+    }
+
+    // 3. 500-cycle rapid create / destroy / z-order / focus / snap / Aero stress
+    {
+        surshell::WindowManager wm(1920, 1080, 48);
+        std::vector<uint32_t> liveIds;
+        std::mt19937 rng(0x50254E11u);
+        const surshell::WindowState snapStates[] = {
+            surshell::WindowState::SnappedLeft,
+            surshell::WindowState::SnappedRight,
+            surshell::WindowState::SnappedPriorityLeft,
+            surshell::WindowState::SnappedSidebarRight,
+            surshell::WindowState::SnappedTopLeft,
+            surshell::WindowState::SnappedTopRight,
+            surshell::WindowState::SnappedBottomLeft,
+            surshell::WindowState::SnappedBottomRight
+        };
+        const surshell::KeyCode arrowKeys[] = {
+            surshell::KeyCode::Left, surshell::KeyCode::Right, surshell::KeyCode::Up, surshell::KeyCode::Down
+        };
+
+        for (int step = 0; step < 500; ++step) {
+            const uint32_t op = rng() % 10;
+            if (op < 3 || liveIds.empty()) {
+                if (liveIds.size() < 24) {
+                    const int32_t x = static_cast<int32_t>(rng() % 1600) - 200;
+                    const int32_t y = static_cast<int32_t>(rng() % 900) - 100;
+                    const int32_t w = 220 + static_cast<int32_t>(rng() % 500);
+                    const int32_t h = 150 + static_cast<int32_t>(rng() % 400);
+                    liveIds.push_back(wm.createWindow("StressWin#" + std::to_string(step), surshell::Rect{x, y, w, h}));
+                }
+            } else if (op == 3) {
+                const size_t idx = rng() % liveIds.size();
+                wm.closeWindow(liveIds[idx]);
+                liveIds.erase(liveIds.begin() + static_cast<std::ptrdiff_t>(idx));
+            } else if (op == 4) {
+                const uint32_t id = liveIds[rng() % liveIds.size()];
+                wm.setWindowActive(id);
+                TEST_ASSERT(wm.windows().back()->id == id, "Active window moved to top of Z-order");
+            } else if (op == 5) {
+                const uint32_t id = liveIds[rng() % liveIds.size()];
+                wm.snapWindow(id, snapStates[rng() % 8], (step % 2) == 0);
+            } else if (op == 6) {
+                const uint32_t id = liveIds[rng() % liveIds.size()];
+                wm.snapWindowKeyboard(id, arrowKeys[rng() % 4]);
+            } else if (op == 7) {
+                const uint32_t id = liveIds[rng() % liveIds.size()];
+                wm.toggleMinimize(id);
+            } else if (op == 8) {
+                const uint32_t id = liveIds[rng() % liveIds.size()];
+                wm.toggleMaximize(id);
+            } else {
+                const uint32_t id = liveIds[rng() % liveIds.size()];
+                wm.triggerAeroShake(id);
+            }
+
+            if (step % 50 == 0) {
+                surshell::Surface frame(640, 360, surshell::Color{12, 16, 24, 255});
+                wm.setAeroPeekActive((step % 100) == 0);
+                wm.render(frame);
+                wm.setAeroPeekActive(false);
+            }
+        }
+        // Drain all remaining windows cleanly
+        while (!liveIds.empty()) {
+            wm.closeWindow(liveIds.back());
+            liveIds.pop_back();
+        }
+        TEST_ASSERT(wm.windows().empty() && !wm.activeWindowId().has_value(), "All stress windows drained cleanly");
+    }
+
+    std::cout << "[TEST] Suite 42: Wave-9 Window Manager Lifecycle & Re-Entrancy Stress PASSED.\n";
+}
+
+void Test_Wave9_Extreme_Rect_Dpi_And_Compositor_Fuzz() {
+    std::cout << "[TEST] Running Suite 43: Wave-9 Extreme INT32_MIN/MAX Rect, Multi-Monitor DPI & Compositor Fuzz...\n";
+
+    constexpr int32_t kMin = std::numeric_limits<int32_t>::min();
+    constexpr int32_t kMax = std::numeric_limits<int32_t>::max();
+
+    // 1. Extreme Rect signed-overflow UB verification
+    const std::vector<surshell::Rect> extremeRects = {
+        {kMin, kMin, kMax, kMax},
+        {kMax, kMax, kMax, kMax},
+        {kMax - 5, kMax - 5, 100, 100},
+        {kMin, kMin, kMin, kMin},
+        {-3840, -2160, 7680, 4320}, // Negative-origin multi-monitor 8K DPI span
+        {0, 0, 0, 0},
+        {100, 100, -50, -50},
+        {kMin + 1, kMax - 1, 500, 500}
+    };
+
+    for (const auto& r : extremeRects) {
+        (void)r.right();
+        (void)r.bottom();
+        (void)r.center();
+        (void)r.contains(surshell::Point{0, 0});
+        (void)r.contains(surshell::Point{kMin, kMin});
+        (void)r.contains(surshell::Point{kMax, kMax});
+        (void)r.inflate(kMax, kMax);
+        (void)r.inflate(kMin, kMin);
+        (void)r.deflate(kMax, kMax);
+        (void)r.offset(kMax, kMin);
+        for (const auto& r2 : extremeRects) {
+            (void)r.intersects(r2);
+            (void)r.intersectWith(r2);
+        }
+    }
+    // Empty rect must never intersect
+    const surshell::Rect emptyRect{10, 10, 0, 0};
+    const surshell::Rect unitRect{0, 0, 100, 100};
+    TEST_ASSERT(!emptyRect.intersects(unitRect),
+                "Zero-sized rect must not intersect");
+
+    // 2. Extreme Surface compositor rasterization & allocation-cap fuzzing
+    {
+        surshell::Surface hugeSurf(100000u, 100000u);
+        TEST_ASSERT(hugeSurf.width() == 0 && hugeSurf.height() == 0, "Oversized Surface allocation safely rejected");
+
+        surshell::Surface surf(256, 256, surshell::Color{10, 20, 30, 255});
+        surshell::Surface src(64, 64, surshell::Color{200, 100, 50, 255});
+
+        for (const auto& r : extremeRects) {
+            surf.fillRect(r, surshell::Color{100, 150, 200, 128});
+            surf.drawRect(r, surshell::Color{255, 255, 255, 255});
+            surf.drawVerticalGradient(r, surshell::Color{0, 0, 0, 255}, surshell::Color{255, 255, 255, 255});
+            surf.drawHorizontalGradient(r, surshell::Color{255, 0, 0, 255}, surshell::Color{0, 0, 255, 255});
+            surf.drawRoundedRect(r, kMax, surshell::Color{0, 212, 255, 200}, true);
+            surf.drawRoundedRect(r, kMax, surshell::Color{0, 212, 255, 200}, false);
+            surf.drawDropShadow(r, 100000, 0.8f);
+            surf.applyBoxBlur(r, 10000);
+            surf.applyAcrylicTint(r, surshell::Color{20, 30, 40, 120}, 100);
+            surf.blit(src, r, surshell::Point{r.x, r.y}, 200);
+            surf.blitScaled(src, surshell::Rect{0, 0, 64, 64}, r, 200);
+            surf.drawString(r.x, r.y, "Extreme DPI\nTest", surshell::Color{255, 255, 255, 255}, 1000);
+        }
+        TEST_ASSERT(surf.width() == 256 && surf.height() == 256, "Compositor survived extreme INT32_MIN/MAX rects cleanly");
+    }
+
+    // 3. Extreme multi-monitor / negative-origin / INT32_MIN-MAX WindowManager drag/resize/hitTest/render
+    {
+        surshell::WindowManager wm(7680, 4320, 96); // 8K 200% DPI virtual desktop
+        const uint32_t negWin = wm.createWindow("LeftMonitor", surshell::Rect{-3840, -1080, 1920, 1080});
+        const uint32_t hugeWin = wm.createWindow("ExtremeBounds", surshell::Rect{kMin, kMax, kMax, kMax});
+        const uint32_t negSizeWin = wm.createWindow("NegSize", surshell::Rect{100, 100, -400, -300});
+
+        TEST_ASSERT(wm.findWindow(hugeWin)->clientSurface.width() <= 4096u, "Huge window clientSurface safely capped");
+        TEST_ASSERT(wm.findWindow(negSizeWin)->clientSurface.width() >= 10u, "Negative-size window clamped safely");
+
+        // Hit-test & drag/resize at extreme INT32_MIN / INT32_MAX points
+        (void)wm.findWindow(negWin)->hitTest(surshell::Point{-3800, -1070});
+        (void)wm.findWindow(hugeWin)->hitTest(surshell::Point{kMin, kMin});
+        (void)wm.findWindow(hugeWin)->hitTest(surshell::Point{kMax, kMax});
+
+        wm.onMouseDown(wm.findWindow(negWin)->captionBounds().center(), surshell::MouseButton::Left);
+        wm.onMouseMove(surshell::Point{kMin, kMin});
+        wm.onMouseMove(surshell::Point{kMax, kMax});
+        wm.onMouseMove(surshell::Point{kMin, kMax});
+        wm.onMouseMove(surshell::Point{kMax, kMin});
+        wm.onMouseUp(surshell::Point{kMax, kMin}, surshell::MouseButton::Left);
+
+        // Degenerate screen size where taskbarHeight > screenHeight
+        wm.setScreenSize(32, 20, 96);
+        wm.snapWindow(negWin, surshell::WindowState::SnappedPriorityLeft, false);
+        wm.setScreenSize(1920, 1080, 48);
+
+        surshell::Surface outSurf(320, 240);
+        wm.render(outSurf);
+    }
+
+    // 4. Malformed BMP fuzzing (bad bfOffBits, bad biCompression, truncated data)
+    {
+        const std::filesystem::path badBmp = std::filesystem::temp_directory_path() / "surshell_wave9_fuzz.bmp";
+        std::mt19937 rng(0xB49F0221u);
+        for (int i = 0; i < 32; ++i) {
+            std::vector<uint8_t> raw(static_cast<size_t>(rng() % 128));
+            for (auto& b : raw) b = static_cast<uint8_t>(rng() & 0xFFu);
+            if (raw.size() >= 2) { raw[0] = 'B'; raw[1] = 'M'; }
+            std::ofstream ofs(badBmp, std::ios::binary);
+            ofs.write(reinterpret_cast<const char*>(raw.data()), static_cast<std::streamsize>(raw.size()));
+            ofs.close();
+            (void)surshell::Surface::loadBmp(badBmp.string());
+        }
+        std::error_code ec;
+        std::filesystem::remove(badBmp, ec);
+    }
+
+    std::cout << "[TEST] Suite 43: Wave-9 Extreme Rect, Multi-Monitor DPI & Compositor Fuzz PASSED.\n";
+}
+
+void Test_Wave9_Config_Manifest_And_Ipc_Fuzz() {
+    std::cout << "[TEST] Running Suite 44: Wave-9 Malformed Config/Manifest & MicaIPC Frame Fuzz Suite...\n";
+
+    // 1. MicaIPC frame parser & ring bounds fuzzing + multi-threaded MicaG/MicaIPC stress
+    {
+        surshell::MicaIpcChannel ch;
+        TEST_ASSERT(!ch.initializeSharedMemory(0), "Zero IPC ring rejected");
+        TEST_ASSERT(!ch.initializeSharedMemory(sizeof(surshell::MicaIpcHeader) - 1), "Sub-header IPC ring rejected");
+        TEST_ASSERT(!ch.initializeSharedMemory(128ULL * 1024ULL * 1024ULL), "Oversized IPC ring rejected");
+        TEST_ASSERT(ch.initializeSharedMemory(4096), "Valid 4KB IPC ring initialized");
+
+        // Build valid raw frame and verify parseRawFrame accepts valid & rejects corrupt variants
+        const std::vector<uint8_t> payload = {'S', 'U', 'R', 'S', 'H', 'E', 'L', 'L'};
+        surshell::MicaIpcHeader hdr{};
+        hdr.magic = surshell::MICAIPC_MAGIC;
+        hdr.version = surshell::MICAIPC_VERSION;
+        hdr.payloadSize = static_cast<uint32_t>(payload.size());
+        hdr.checksumSha256Partial = surshell::MicaIpcChannel::computeChecksum(payload);
+        std::vector<uint8_t> validFrame(sizeof(hdr) + payload.size());
+        std::memcpy(validFrame.data(), &hdr, sizeof(hdr));
+        std::memcpy(validFrame.data() + sizeof(hdr), payload.data(), payload.size());
+
+        surshell::MicaIpcPacket parsed{};
+        TEST_ASSERT(surshell::MicaIpcChannel::parseRawFrame(validFrame, parsed) && parsed.payload == payload,
+                    "Valid raw IPC frame accepted");
+
+        auto badCsum = validFrame;
+        badCsum.back() ^= 0xFFu;
+        TEST_ASSERT(!surshell::MicaIpcChannel::parseRawFrame(badCsum, parsed), "Corrupted checksum IPC frame rejected");
+
+        auto truncFrame = validFrame;
+        truncFrame.resize(sizeof(hdr) - 4);
+        TEST_ASSERT(!surshell::MicaIpcChannel::parseRawFrame(truncFrame, parsed), "Truncated IPC header rejected");
+
+        // 512 deterministic fuzzed raw IPC frames
+        std::mt19937 rng(0x19CF0221u);
+        for (int i = 0; i < 512; ++i) {
+            std::vector<uint8_t> raw(static_cast<size_t>(rng() % 256));
+            for (auto& b : raw) b = static_cast<uint8_t>(rng() & 0xFFu);
+            if (raw.size() >= 6 && (i % 3 == 0)) {
+                std::memcpy(raw.data(), &hdr, std::min(raw.size(), sizeof(hdr)));
+            }
+            (void)surshell::MicaIpcChannel::parseRawFrame(raw, parsed);
+        }
+
+        // Concurrent MicaG/MicaIPC stress + JSON claim injection check
+        auto& micag = surshell::MicaGManager::instance();
+        auto injRes = micag.requestIntegrityToken("com.evil\",\"admin\":true,\"x\":\"\\", "deadbeef");
+        TEST_ASSERT(injRes.success && !injRes.tokenJwe.empty(), "Adversarial MicaG token synthesized safely");
+
+        std::vector<std::thread> threads;
+        for (int t = 0; t < 4; ++t) {
+            threads.emplace_back([&, t]() {
+                for (int i = 0; i < 40; ++i) {
+                    std::vector<uint8_t> msg(16, static_cast<uint8_t>(t + i));
+                    (void)ch.sendPacket(surshell::MicaIpcServiceId::SystemControl, static_cast<uint32_t>(i), msg);
+                    surshell::MicaIpcPacket rx;
+                    (void)ch.receivePacket(rx, 1);
+                    micag.setHardwareTpmAttestationEnabled((i % 2) == 0);
+                    (void)micag.requestIntegrityToken("com.surshell.stress", "0123456789abcdef");
+                }
+            });
+        }
+        for (auto& th : threads) th.join();
+        micag.setHardwareTpmAttestationEnabled(true);
+    }
+
+    // 2. WSA JSON catalog manifest fuzzing & path-traversal rejection
+    {
+        surshell::WsaCatalog cat;
+        const std::string hostileJson = R"({
+            "packages": [
+                {"id": "../../etc/passwd", "name": "Traversal1"},
+                {"id": "..\\Windows\\System32", "name": "Traversal2"},
+                {"id": "com.valid.braces", "name": "App \"Quoted\" {v1}", "description": "fake \"id\": \"evil\" {nested}"}
+            ]
+        })";
+        TEST_ASSERT(cat.loadFromJsonString(hostileJson), "Valid package loaded while hostile traversal IDs skipped");
+        TEST_ASSERT(!cat.findById("../../etc/passwd").has_value(), "Unix path-traversal WSA ID rejected");
+        TEST_ASSERT(!cat.findById("..\\Windows\\System32").has_value(), "Windows path-traversal WSA ID rejected");
+        auto validPkg = cat.findById("com.valid.braces");
+        TEST_ASSERT(validPkg.has_value() && validPkg->name == "App \"Quoted\" {v1}",
+                    "Escaped quotes & braces in WSA manifest parsed cleanly");
+
+        std::mt19937 jrng(0x05AF0221u);
+        static constexpr char kChars[] = R"({}[]":,\nabc123../\ )";
+        for (int i = 0; i < 256; ++i) {
+            std::string raw(static_cast<size_t>(jrng() % 384), ' ');
+            for (char& c : raw) c = kChars[jrng() % (sizeof(kChars) - 1)];
+            (void)cat.loadFromJsonString(raw);
+        }
+    }
+
+    // 3. WinGet YAML manifest parser & DependencyResolver fuzzing
+    {
+        // Regression: PackageIdentifier under Dependencies must NOT clobber root PackageIdentifier
+        const std::string yamlWithDeps =
+            "PackageIdentifier: Barrer.TestApp\n"
+            "PackageVersion: 1.0.0\n"
+            "PackageName: Test App\n"
+            "Publisher: Barrer Software\n"
+            "Dependencies:\n"
+            "  - PackageIdentifier: Microsoft.VCRedist\n";
+        winget::PackageManifest parsed{};
+        TEST_ASSERT(winget::ManifestParser::parse(yamlWithDeps, parsed), "Valid YAML manifest with dependencies parsed");
+        TEST_ASSERT(parsed.packageIdentifier == "Barrer.TestApp", "Dependency PackageIdentifier did not overwrite root ID");
+        TEST_ASSERT(parsed.dependencies.size() == 1 && parsed.dependencies[0].packageIdentifier == "Microsoft.VCRedist",
+                    "Dependency extracted cleanly");
+
+        // Path-traversal PackageIdentifier rejected
+        const std::string evilYaml =
+            "PackageIdentifier: ../../etc/passwd\n"
+            "PackageVersion: 1.0.0\n"
+            "PackageName: Evil\n"
+            "Publisher: Bad\n";
+        TEST_ASSERT(!winget::ManifestParser::parse(evilYaml, parsed), "Path-traversal WinGet manifest ID rejected");
+
+        // Deep dependency chain > 256 safely rejected without stack overflow
+        winget::DependencyResolver::PackageMap deepCatalog;
+        for (int i = 0; i < 300; ++i) {
+            winget::PackageManifest m;
+            m.packageIdentifier = "pkg." + std::to_string(i);
+            m.packageVersion = "1.0.0";
+            m.packageName = m.packageIdentifier;
+            m.publisher = "Fuzz";
+            if (i + 1 < 300) {
+                m.dependencies.push_back({"pkg." + std::to_string(i + 1), "1.0.0"});
+            }
+            deepCatalog[m.packageIdentifier] = m;
+        }
+        std::vector<std::string> order;
+        std::string err;
+        TEST_ASSERT(!winget::DependencyResolver::resolve("pkg.0", deepCatalog, order, err),
+                    "Excessively deep dependency chain rejected cleanly without stack overflow");
+
+        // 256 deterministic malformed YAML/config fuzz strings
+        std::mt19937 yrng(0x7A01F022u);
+        static constexpr char kYamlChars[] = ":#-\n\r\t '\"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789./\\";
+        for (int i = 0; i < 256; ++i) {
+            std::string raw(static_cast<size_t>(yrng() % 384), ' ');
+            for (char& c : raw) c = kYamlChars[yrng() % (sizeof(kYamlChars) - 1)];
+            winget::PackageManifest tmp;
+            (void)winget::ManifestParser::parse(raw, tmp);
+        }
+    }
+
+    std::cout << "[TEST] Suite 44: Wave-9 Malformed Config/Manifest & MicaIPC Frame Fuzz Suite PASSED.\n";
+}
+
 int main() {
     std::cout << std::unitbuf;
     std::cout << "===============================================================================\n";
@@ -3570,9 +3982,12 @@ int main() {
     Test_Sovereign_Aero_Suite();
     Test_Taskbar_Pinned_And_Start_System_Suite();
     Test_Hardening_And_Security_Regressions();
+    Test_Wave9_WindowManager_Lifecycle_And_Reentrancy_Stress();
+    Test_Wave9_Extreme_Rect_Dpi_And_Compositor_Fuzz();
+    Test_Wave9_Config_Manifest_And_Ipc_Fuzz();
 
     std::cout << "\n===============================================================================\n";
-    std::cout << "ALL 41 SURSHELL SUBSYSTEM VERIFICATION SUITES PASSED (100% SUCCESS)\n";
+    std::cout << "ALL 44 SURSHELL SUBSYSTEM VERIFICATION SUITES PASSED (100% SUCCESS)\n";
     std::cout << "===============================================================================\n";
     return 0;
 }

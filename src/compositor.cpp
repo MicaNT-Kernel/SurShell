@@ -114,10 +114,23 @@ constexpr uint8_t FONT_8X8[95][8] = {
 
 } // anonymous namespace
 
-Surface::Surface(uint32_t width, uint32_t height, Color fill)
-    : width_(width), height_(height), pixels_(static_cast<size_t>(width) * static_cast<size_t>(height), fill.toBgra()) {}
+namespace {
+constexpr uint32_t kMaxSurfaceDimension = 16384u;
+constexpr uint64_t kMaxSurfacePixels = 64ULL * 1024ULL * 1024ULL; // 64M pixels (~256 MB cap)
+}
+
+Surface::Surface(uint32_t width, uint32_t height, Color fill) {
+    resize(width, height, fill);
+}
 
 void Surface::resize(uint32_t width, uint32_t height, Color fill) {
+    if (width == 0 || height == 0 || width > kMaxSurfaceDimension || height > kMaxSurfaceDimension ||
+        static_cast<uint64_t>(width) * static_cast<uint64_t>(height) > kMaxSurfacePixels) {
+        width_ = 0;
+        height_ = 0;
+        pixels_.clear();
+        return;
+    }
     width_ = width;
     height_ = height;
     pixels_.assign(static_cast<size_t>(width) * static_cast<size_t>(height), fill.toBgra());
@@ -157,12 +170,17 @@ Color Surface::getPixel(int32_t x, int32_t y) const noexcept {
 }
 
 void Surface::fillRect(Rect rect, Color color) noexcept {
-    const int32_t xStart = std::max(0, rect.x);
-    const int32_t yStart = std::max(0, rect.y);
-    const int32_t xEnd = std::min(static_cast<int32_t>(width_), rect.right());
-    const int32_t yEnd = std::min(static_cast<int32_t>(height_), rect.bottom());
+    if (rect.empty() || width_ == 0 || height_ == 0) return;
+    const int64_t xStart64 = std::max<int64_t>(0, rect.x);
+    const int64_t yStart64 = std::max<int64_t>(0, rect.y);
+    const int64_t xEnd64 = std::min<int64_t>(static_cast<int64_t>(width_), rect.right64());
+    const int64_t yEnd64 = std::min<int64_t>(static_cast<int64_t>(height_), rect.bottom64());
 
-    if (xEnd <= xStart || yEnd <= yStart) return;
+    if (xEnd64 <= xStart64 || yEnd64 <= yStart64) return;
+    const int32_t xStart = static_cast<int32_t>(xStart64);
+    const int32_t yStart = static_cast<int32_t>(yStart64);
+    const int32_t xEnd = static_cast<int32_t>(xEnd64);
+    const int32_t yEnd = static_cast<int32_t>(yEnd64);
 
     if (color.a == 255) {
         const uint32_t val = color.toBgra();
@@ -180,23 +198,34 @@ void Surface::fillRect(Rect rect, Color color) noexcept {
 }
 
 void Surface::drawRect(Rect rect, Color color) noexcept {
-    if (rect.empty()) return;
+    if (rect.empty() || width_ == 0 || height_ == 0) return;
+    const int64_t rightEdge = rect.right64() - 1;
+    const int64_t bottomEdge = rect.bottom64() - 1;
     fillRect(Rect{rect.x, rect.y, rect.width, 1}, color);
-    fillRect(Rect{rect.x, rect.bottom() - 1, rect.width, 1}, color);
+    if (bottomEdge >= 0 && bottomEdge < static_cast<int64_t>(height_)) {
+        fillRect(Rect{rect.x, static_cast<int32_t>(bottomEdge), rect.width, 1}, color);
+    }
     fillRect(Rect{rect.x, rect.y, 1, rect.height}, color);
-    fillRect(Rect{rect.right() - 1, rect.y, 1, rect.height}, color);
+    if (rightEdge >= 0 && rightEdge < static_cast<int64_t>(width_)) {
+        fillRect(Rect{static_cast<int32_t>(rightEdge), rect.y, 1, rect.height}, color);
+    }
 }
 
 void Surface::drawVerticalGradient(Rect rect, Color top, Color bottom) noexcept {
-    const int32_t xStart = std::max(0, rect.x);
-    const int32_t yStart = std::max(0, rect.y);
-    const int32_t xEnd = std::min(static_cast<int32_t>(width_), rect.right());
-    const int32_t yEnd = std::min(static_cast<int32_t>(height_), rect.bottom());
+    if (rect.empty() || width_ == 0 || height_ == 0) return;
+    const int64_t xStart64 = std::max<int64_t>(0, rect.x);
+    const int64_t yStart64 = std::max<int64_t>(0, rect.y);
+    const int64_t xEnd64 = std::min<int64_t>(static_cast<int64_t>(width_), rect.right64());
+    const int64_t yEnd64 = std::min<int64_t>(static_cast<int64_t>(height_), rect.bottom64());
 
-    if (xEnd <= xStart || yEnd <= yStart || rect.height <= 0) return;
+    if (xEnd64 <= xStart64 || yEnd64 <= yStart64) return;
+    const int32_t xStart = static_cast<int32_t>(xStart64);
+    const int32_t yStart = static_cast<int32_t>(yStart64);
+    const int32_t xEnd = static_cast<int32_t>(xEnd64);
+    const int32_t yEnd = static_cast<int32_t>(yEnd64);
 
     for (int32_t y = yStart; y < yEnd; ++y) {
-        const float t = static_cast<float>(y - rect.y) / static_cast<float>(rect.height);
+        const float t = static_cast<float>(static_cast<int64_t>(y) - static_cast<int64_t>(rect.y)) / static_cast<float>(rect.height);
         const Color rowColor = Color::lerp(top, bottom, t);
         const uint32_t val = rowColor.toBgra();
         uint32_t* row = &pixels_[static_cast<size_t>(y) * width_ + static_cast<size_t>(xStart)];
@@ -205,15 +234,20 @@ void Surface::drawVerticalGradient(Rect rect, Color top, Color bottom) noexcept 
 }
 
 void Surface::drawHorizontalGradient(Rect rect, Color left, Color right) noexcept {
-    const int32_t xStart = std::max(0, rect.x);
-    const int32_t yStart = std::max(0, rect.y);
-    const int32_t xEnd = std::min(static_cast<int32_t>(width_), rect.right());
-    const int32_t yEnd = std::min(static_cast<int32_t>(height_), rect.bottom());
+    if (rect.empty() || width_ == 0 || height_ == 0) return;
+    const int64_t xStart64 = std::max<int64_t>(0, rect.x);
+    const int64_t yStart64 = std::max<int64_t>(0, rect.y);
+    const int64_t xEnd64 = std::min<int64_t>(static_cast<int64_t>(width_), rect.right64());
+    const int64_t yEnd64 = std::min<int64_t>(static_cast<int64_t>(height_), rect.bottom64());
 
-    if (xEnd <= xStart || yEnd <= yStart || rect.width <= 0) return;
+    if (xEnd64 <= xStart64 || yEnd64 <= yStart64) return;
+    const int32_t xStart = static_cast<int32_t>(xStart64);
+    const int32_t yStart = static_cast<int32_t>(yStart64);
+    const int32_t xEnd = static_cast<int32_t>(xEnd64);
+    const int32_t yEnd = static_cast<int32_t>(yEnd64);
 
     for (int32_t x = xStart; x < xEnd; ++x) {
-        const float t = static_cast<float>(x - rect.x) / static_cast<float>(rect.width);
+        const float t = static_cast<float>(static_cast<int64_t>(x) - static_cast<int64_t>(rect.x)) / static_cast<float>(rect.width);
         const Color col = Color::lerp(left, right, t);
         for (int32_t y = yStart; y < yEnd; ++y) {
             putPixel(x, y, col);
@@ -222,8 +256,12 @@ void Surface::drawHorizontalGradient(Rect rect, Color left, Color right) noexcep
 }
 
 void Surface::drawRoundedRect(Rect rect, int32_t radius, Color color, bool filled) noexcept {
-    if (rect.empty()) return;
-    radius = std::clamp(radius, 0, std::min(rect.width, rect.height) / 2);
+    if (rect.empty() || width_ == 0 || height_ == 0) return;
+    const Rect surfRect{0, 0, static_cast<int32_t>(width_), static_cast<int32_t>(height_)};
+    if (!rect.intersects(surfRect)) return;
+
+    const int32_t maxSurfaceR = static_cast<int32_t>(std::min<uint32_t>(std::max(width_, height_), 4096u));
+    radius = std::clamp(radius, 0, std::min(std::min(rect.width, rect.height) / 2, maxSurfaceR));
 
     if (radius <= 0) {
         if (filled) fillRect(rect, color);
@@ -231,37 +269,58 @@ void Surface::drawRoundedRect(Rect rect, int32_t radius, Color color, bool fille
         return;
     }
 
+    auto putChecked = [&](int64_t px, int64_t py) {
+        if (px >= 0 && px < static_cast<int64_t>(width_) && py >= 0 && py < static_cast<int64_t>(height_)) {
+            putPixel(static_cast<int32_t>(px), static_cast<int32_t>(py), color);
+        }
+    };
+
+    const int64_t r64 = static_cast<int64_t>(radius);
+    const int64_t rx = static_cast<int64_t>(rect.x);
+    const int64_t ry = static_cast<int64_t>(rect.y);
+    const int64_t rr = rect.right64();
+    const int64_t rb = rect.bottom64();
+
     if (filled) {
         // Center rectangle
-        fillRect(Rect{rect.x, rect.y + radius, rect.width, rect.height - radius * 2}, color);
+        fillRect(Rect{rect.x, satAdd32(rect.y, radius), rect.width, std::max(0, rect.height - radius * 2)}, color);
         // Top and bottom slabs
-        fillRect(Rect{rect.x + radius, rect.y, rect.width - radius * 2, radius}, color);
-        fillRect(Rect{rect.x + radius, rect.bottom() - radius, rect.width - radius * 2, radius}, color);
+        fillRect(Rect{satAdd32(rect.x, radius), rect.y, std::max(0, rect.width - radius * 2), radius}, color);
+        const int64_t botSlabY = rb - r64;
+        if (botSlabY < static_cast<int64_t>(height_) && botSlabY + r64 > 0) {
+            fillRect(Rect{satAdd32(rect.x, radius), clampToInt32(botSlabY), std::max(0, rect.width - radius * 2), radius}, color);
+        }
 
-        // Four corner circles
-        for (int32_t cy = 0; cy < radius; ++cy) {
-            for (int32_t cx = 0; cx < radius; ++cx) {
-                const int32_t dx = radius - cx - 1;
-                const int32_t dy = radius - cy - 1;
-                if ((dx * dx + dy * dy) <= (radius * radius)) {
-                    putPixel(rect.x + cx, rect.y + cy, color);                               // Top-Left
-                    putPixel(rect.right() - 1 - cx, rect.y + cy, color);                     // Top-Right
-                    putPixel(rect.x + cx, rect.bottom() - 1 - cy, color);                    // Bottom-Left
-                    putPixel(rect.right() - 1 - cx, rect.bottom() - 1 - cy, color);          // Bottom-Right
+        // Four corner circles (int64_t math avoids dx*dx overflow UB)
+        const int64_t rSq = r64 * r64;
+        for (int64_t cy = 0; cy < r64; ++cy) {
+            for (int64_t cx = 0; cx < r64; ++cx) {
+                const int64_t dx = r64 - cx - 1;
+                const int64_t dy = r64 - cy - 1;
+                if ((dx * dx + dy * dy) <= rSq) {
+                    putChecked(rx + cx, ry + cy);             // Top-Left
+                    putChecked(rr - 1 - cx, ry + cy);         // Top-Right
+                    putChecked(rx + cx, rb - 1 - cy);         // Bottom-Left
+                    putChecked(rr - 1 - cx, rb - 1 - cy);     // Bottom-Right
                 }
             }
         }
     } else {
         // Outline mode
-        fillRect(Rect{rect.x + radius, rect.y, rect.width - radius * 2, 1}, color);
-        fillRect(Rect{rect.x + radius, rect.bottom() - 1, rect.width - radius * 2, 1}, color);
-        fillRect(Rect{rect.x, rect.y + radius, 1, rect.height - radius * 2}, color);
-        fillRect(Rect{rect.right() - 1, rect.y + radius, 1, rect.height - radius * 2}, color);
+        fillRect(Rect{satAdd32(rect.x, radius), rect.y, std::max(0, rect.width - radius * 2), 1}, color);
+        if (rb - 1 >= 0 && rb - 1 < static_cast<int64_t>(height_)) {
+            fillRect(Rect{satAdd32(rect.x, radius), static_cast<int32_t>(rb - 1), std::max(0, rect.width - radius * 2), 1}, color);
+        }
+        fillRect(Rect{rect.x, satAdd32(rect.y, radius), 1, std::max(0, rect.height - radius * 2)}, color);
+        if (rr - 1 >= 0 && rr - 1 < static_cast<int64_t>(width_)) {
+            fillRect(Rect{static_cast<int32_t>(rr - 1), satAdd32(rect.y, radius), 1, std::max(0, rect.height - radius * 2)}, color);
+        }
     }
 }
 
 void Surface::drawDropShadow(Rect rect, int32_t radius, float opacity) noexcept {
-    if (radius <= 0 || opacity <= 0.0f) return;
+    if (radius <= 0 || opacity <= 0.0f || rect.empty() || width_ == 0 || height_ == 0) return;
+    radius = std::clamp(radius, 1, 64);
 
     for (int32_t r = radius; r >= 1; --r) {
         const float falloff = std::pow(1.0f - (static_cast<float>(r) / static_cast<float>(radius)), 1.5f);
@@ -377,63 +436,72 @@ void Surface::applyAcrylicTint(Rect area, Color tint, int32_t blurRadius) noexce
 }
 
 void Surface::blit(const Surface& src, Rect srcRect, Point dstPos, uint8_t alpha) noexcept {
-    const int32_t sxStart = std::max(0, srcRect.x);
-    const int32_t syStart = std::max(0, srcRect.y);
-    const int32_t sxEnd = std::min(static_cast<int32_t>(src.width_), srcRect.right());
-    const int32_t syEnd = std::min(static_cast<int32_t>(src.height_), srcRect.bottom());
+    if (srcRect.empty() || src.width_ == 0 || src.height_ == 0 || width_ == 0 || height_ == 0) return;
+    const int64_t sxStart64 = std::max<int64_t>(0, srcRect.x);
+    const int64_t syStart64 = std::max<int64_t>(0, srcRect.y);
+    const int64_t sxEnd64 = std::min<int64_t>(static_cast<int64_t>(src.width_), srcRect.right64());
+    const int64_t syEnd64 = std::min<int64_t>(static_cast<int64_t>(src.height_), srcRect.bottom64());
 
-    if (sxEnd <= sxStart || syEnd <= syStart) return;
+    if (sxEnd64 <= sxStart64 || syEnd64 <= syStart64) return;
 
-    for (int32_t sy = syStart; sy < syEnd; ++sy) {
-        const int32_t dy = dstPos.y + (sy - srcRect.y);
-        if (dy < 0 || dy >= static_cast<int32_t>(height_)) continue;
+    for (int64_t sy = syStart64; sy < syEnd64; ++sy) {
+        const int64_t dy = static_cast<int64_t>(dstPos.y) + (sy - static_cast<int64_t>(srcRect.y));
+        if (dy < 0 || dy >= static_cast<int64_t>(height_)) continue;
 
-        for (int32_t sx = sxStart; sx < sxEnd; ++sx) {
-            const int32_t dx = dstPos.x + (sx - srcRect.x);
-            if (dx < 0 || dx >= static_cast<int32_t>(width_)) continue;
+        for (int64_t sx = sxStart64; sx < sxEnd64; ++sx) {
+            const int64_t dx = static_cast<int64_t>(dstPos.x) + (sx - static_cast<int64_t>(srcRect.x));
+            if (dx < 0 || dx >= static_cast<int64_t>(width_)) continue;
 
-            Color srcColor = src.getPixel(sx, sy);
+            Color srcColor = src.getPixel(static_cast<int32_t>(sx), static_cast<int32_t>(sy));
             if (alpha < 255) {
-                srcColor.a = static_cast<uint8_t>((srcColor.a * alpha) / 255);
+                srcColor.a = static_cast<uint8_t>((static_cast<uint32_t>(srcColor.a) * alpha) / 255);
             }
-            putPixel(dx, dy, srcColor);
+            putPixel(static_cast<int32_t>(dx), static_cast<int32_t>(dy), srcColor);
         }
     }
 }
 
 void Surface::blitScaled(const Surface& src, Rect srcRect, Rect dstRect, uint8_t alpha) noexcept {
-    if (srcRect.width <= 0 || srcRect.height <= 0 || dstRect.width <= 0 || dstRect.height <= 0) return;
+    if (srcRect.empty() || dstRect.empty()) return;
     if (src.width_ == 0 || src.height_ == 0 || width_ == 0 || height_ == 0) return;
 
-    // Constrain destination rectangle within surface bounds
-    const int32_t dstXStart = std::max(0, dstRect.x);
-    const int32_t dstYStart = std::max(0, dstRect.y);
-    const int32_t dstXEnd = std::min(static_cast<int32_t>(width_), dstRect.right());
-    const int32_t dstYEnd = std::min(static_cast<int32_t>(height_), dstRect.bottom());
+    // Constrain destination rectangle within surface bounds using int64_t (immune to INT32_MIN/MAX overflow)
+    const int64_t dstXStart64 = std::max<int64_t>(0, dstRect.x);
+    const int64_t dstYStart64 = std::max<int64_t>(0, dstRect.y);
+    const int64_t dstXEnd64 = std::min<int64_t>(static_cast<int64_t>(width_), dstRect.right64());
+    const int64_t dstYEnd64 = std::min<int64_t>(static_cast<int64_t>(height_), dstRect.bottom64());
 
-    if (dstXEnd <= dstXStart || dstYEnd <= dstYStart) return;
+    if (dstXEnd64 <= dstXStart64 || dstYEnd64 <= dstYStart64) return;
+    const int32_t dstXStart = static_cast<int32_t>(dstXStart64);
+    const int32_t dstYStart = static_cast<int32_t>(dstYStart64);
+    const int32_t dstXEnd = static_cast<int32_t>(dstXEnd64);
+    const int32_t dstYEnd = static_cast<int32_t>(dstYEnd64);
 
-    const float scaleX = static_cast<float>(srcRect.width) / static_cast<float>(dstRect.width);
-    const float scaleY = static_cast<float>(srcRect.height) / static_cast<float>(dstRect.height);
+    const double scaleX = static_cast<double>(srcRect.width) / static_cast<double>(dstRect.width);
+    const double scaleY = static_cast<double>(srcRect.height) / static_cast<double>(dstRect.height);
+    const double srcMinX = static_cast<double>(srcRect.x);
+    const double srcMaxX = static_cast<double>(srcRect.right64() - 1);
+    const double srcMinY = static_cast<double>(srcRect.y);
+    const double srcMaxY = static_cast<double>(srcRect.bottom64() - 1);
 
     for (int32_t dy = dstYStart; dy < dstYEnd; ++dy) {
-        const float srcYFloat = srcRect.y + (static_cast<float>(dy - dstRect.y) + 0.5f) * scaleY - 0.5f;
-        const float clampedSrcY = std::clamp(srcYFloat, static_cast<float>(srcRect.y), static_cast<float>(srcRect.bottom() - 1));
-        const int32_t sy0 = static_cast<int32_t>(clampedSrcY);
-        const int32_t sy1 = std::min(sy0 + 1, srcRect.bottom() - 1);
-        const float wy = clampedSrcY - sy0;
+        const double srcYVal = srcMinY + (static_cast<double>(static_cast<int64_t>(dy) - static_cast<int64_t>(dstRect.y)) + 0.5) * scaleY - 0.5;
+        const double clampedSrcY = std::clamp(srcYVal, srcMinY, srcMaxY);
+        const int64_t sy0 = static_cast<int64_t>(std::floor(clampedSrcY));
+        const int64_t sy1 = std::min<int64_t>(sy0 + 1, srcRect.bottom64() - 1);
+        const float wy = static_cast<float>(clampedSrcY - static_cast<double>(sy0));
 
         for (int32_t dx = dstXStart; dx < dstXEnd; ++dx) {
-            const float srcXFloat = srcRect.x + (static_cast<float>(dx - dstRect.x) + 0.5f) * scaleX - 0.5f;
-            const float clampedSrcX = std::clamp(srcXFloat, static_cast<float>(srcRect.x), static_cast<float>(srcRect.right() - 1));
-            const int32_t sx0 = static_cast<int32_t>(clampedSrcX);
-            const int32_t sx1 = std::min(sx0 + 1, srcRect.right() - 1);
-            const float wx = clampedSrcX - sx0;
+            const double srcXVal = srcMinX + (static_cast<double>(static_cast<int64_t>(dx) - static_cast<int64_t>(dstRect.x)) + 0.5) * scaleX - 0.5;
+            const double clampedSrcX = std::clamp(srcXVal, srcMinX, srcMaxX);
+            const int64_t sx0 = static_cast<int64_t>(std::floor(clampedSrcX));
+            const int64_t sx1 = std::min<int64_t>(sx0 + 1, srcRect.right64() - 1);
+            const float wx = static_cast<float>(clampedSrcX - static_cast<double>(sx0));
 
-            const Color c00 = src.getPixel(sx0, sy0);
-            const Color c10 = src.getPixel(sx1, sy0);
-            const Color c01 = src.getPixel(sx0, sy1);
-            const Color c11 = src.getPixel(sx1, sy1);
+            const Color c00 = src.getPixel(clampToInt32(sx0), clampToInt32(sy0));
+            const Color c10 = src.getPixel(clampToInt32(sx1), clampToInt32(sy0));
+            const Color c01 = src.getPixel(clampToInt32(sx0), clampToInt32(sy1));
+            const Color c11 = src.getPixel(clampToInt32(sx1), clampToInt32(sy1));
 
             const Color top = Color::lerp(c00, c10, wx);
             const Color bot = Color::lerp(c01, c11, wx);
@@ -449,18 +517,28 @@ void Surface::blitScaled(const Surface& src, Rect srcRect, Rect dstRect, uint8_t
 }
 
 void Surface::drawChar(int32_t x, int32_t y, char c, Color color, int32_t scale) noexcept {
-    if (scale <= 0) return;
+    if (scale <= 0 || width_ == 0 || height_ == 0) return;
+    scale = std::clamp(scale, 1, 64);
+    const int64_t glyphSpan = 8LL * scale;
+    if (static_cast<int64_t>(x) + glyphSpan <= 0 || static_cast<int64_t>(x) >= static_cast<int64_t>(width_) ||
+        static_cast<int64_t>(y) + glyphSpan <= 0 || static_cast<int64_t>(y) >= static_cast<int64_t>(height_)) {
+        return;
+    }
     if (c < 32 || c > 126) c = '?';
     const uint8_t* glyph = FONT_8X8[c - 32];
 
-    for (int32_t row = 0; row < 8; ++row) {
+    for (int64_t row = 0; row < 8; ++row) {
         uint8_t line = glyph[row];
-        for (int32_t col = 0; col < 8; ++col) {
+        for (int64_t col = 0; col < 8; ++col) {
             if ((line & (0x80 >> col)) != 0) {
+                const int64_t px = static_cast<int64_t>(x) + col * scale;
+                const int64_t py = static_cast<int64_t>(y) + row * scale;
                 if (scale == 1) {
-                    putPixel(x + col, y + row, color);
+                    if (px >= 0 && px < static_cast<int64_t>(width_) && py >= 0 && py < static_cast<int64_t>(height_)) {
+                        putPixel(static_cast<int32_t>(px), static_cast<int32_t>(py), color);
+                    }
                 } else {
-                    fillRect(Rect{x + col * scale, y + row * scale, scale, scale}, color);
+                    fillRect(Rect{clampToInt32(px), clampToInt32(py), scale, scale}, color);
                 }
             }
         }
@@ -468,16 +546,23 @@ void Surface::drawChar(int32_t x, int32_t y, char c, Color color, int32_t scale)
 }
 
 void Surface::drawString(int32_t x, int32_t y, std::string_view text, Color color, int32_t scale) noexcept {
-    int32_t curX = x;
-    const int32_t charWidth = 8 * scale;
+    if (scale <= 0 || width_ == 0 || height_ == 0) return;
+    scale = std::clamp(scale, 1, 64);
+    int64_t curX = static_cast<int64_t>(x);
+    int64_t curY = static_cast<int64_t>(y);
+    const int64_t charWidth = 8LL * scale;
+    const int64_t lineHeight = 10LL * scale;
 
     for (char c : text) {
         if (c == '\n') {
-            y += 10 * scale;
-            curX = x;
+            curY += lineHeight;
+            curX = static_cast<int64_t>(x);
             continue;
         }
-        drawChar(curX, y, c, color, scale);
+        if (curX < static_cast<int64_t>(width_) && curX + charWidth > 0 &&
+            curY < static_cast<int64_t>(height_) && curY + charWidth > 0) {
+            drawChar(clampToInt32(curX), clampToInt32(curY), c, color, scale);
+        }
         curX += charWidth;
     }
 }
@@ -558,7 +643,8 @@ std::optional<Surface> Surface::loadBmp(const std::string& filepath) {
 
     const int32_t rawW = infoHeader.biWidth;
     const int32_t rawH = infoHeader.biHeight;
-    if (rawW <= 0 || rawH == 0 || rawW > 8192 || rawH < -8192 || rawH > 8192) return std::nullopt;
+    if (infoHeader.biSize < 40 || rawW <= 0 || rawH == 0 || rawW > 8192 || rawH < -8192 || rawH > 8192) return std::nullopt;
+    if (infoHeader.biCompression != 0) return std::nullopt;
 
     const uint32_t w = static_cast<uint32_t>(rawW);
     const uint32_t h = static_cast<uint32_t>(rawH < 0 ? -rawH : rawH);
@@ -566,8 +652,15 @@ std::optional<Surface> Surface::loadBmp(const std::string& filepath) {
 
     if (infoHeader.biBitCount != 24 && infoHeader.biBitCount != 32) return std::nullopt;
 
+    in.seekg(0, std::ios::end);
+    const std::streamoff fileLen = in.tellg();
+    if (fileLen < 0 || static_cast<uint64_t>(fileHeader.bfOffBits) > static_cast<uint64_t>(fileLen)) {
+        return std::nullopt;
+    }
+
     Surface surface(w, h, Color{0, 0, 0, 255});
-    in.seekg(fileHeader.bfOffBits, std::ios::beg);
+    in.seekg(static_cast<std::streamoff>(fileHeader.bfOffBits), std::ios::beg);
+    if (!in) return std::nullopt;
 
     if (infoHeader.biBitCount == 32) {
         std::vector<uint32_t> row(w);

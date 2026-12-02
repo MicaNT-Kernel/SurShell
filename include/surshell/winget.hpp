@@ -348,8 +348,20 @@ struct PackageManifest {
     std::vector<DependencyInfo> dependencies;
     std::vector<InstallerInfo> installers;
 
+    static bool isSafePackageIdentifier(std::string_view id) noexcept {
+        if (id.empty() || id.size() > 128) return false;
+        if (id.front() == '.' || id.front() == '-' || id.back() == '.') return false;
+        if (id.find("..") != std::string_view::npos) return false;
+        for (unsigned char c : id) {
+            const bool ok = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+                            (c >= 'a' && c <= 'z') || c == '.' || c == '-' || c == '_' || c == '+';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
     bool isValid() const {
-        return !packageIdentifier.empty() && !packageVersion.empty() && !packageName.empty() && !publisher.empty();
+        return isSafePackageIdentifier(packageIdentifier) && !packageVersion.empty() && !packageName.empty() && !publisher.empty();
     }
 };
 
@@ -360,14 +372,14 @@ struct PackageManifest {
 class ManifestParser {
 public:
     static bool parse(std::string_view content, PackageManifest& outManifest) {
-        if (content.empty()) return false;
+        outManifest = PackageManifest{};
+        if (content.empty() || content.size() > 1024 * 1024) return false;
 
         std::istringstream stream{std::string(content)};
         std::string line;
 
         bool inInstallers = false;
         bool inDependencies = false;
-        (void)inDependencies;
         InstallerInfo currentInstaller;
 
         while (std::getline(stream, line)) {
@@ -427,6 +439,15 @@ public:
                     continue;
                 }
 
+                if (inDependencies && (key == "PackageIdentifier" || key == "- PackageIdentifier")) {
+                    if (PackageManifest::isSafePackageIdentifier(val)) {
+                        DependencyInfo dep;
+                        dep.packageIdentifier = val;
+                        outManifest.dependencies.push_back(dep);
+                    }
+                    continue;
+                }
+
                 if (key == "PackageIdentifier") outManifest.packageIdentifier = val;
                 else if (key == "PackageVersion") outManifest.packageVersion = val;
                 else if (key == "PackageName") outManifest.packageName = val;
@@ -436,15 +457,17 @@ public:
                 else if (key == "ShortDescription") outManifest.shortDescription = val;
                 else if (key == "Description") outManifest.description = val;
                 else if (key == "PackageUrl") outManifest.packageUrl = val;
-                else if (key == "PackageIdentifier" || key == "- PackageIdentifier") {
-                    DependencyInfo dep;
-                    dep.packageIdentifier = val;
-                    outManifest.dependencies.push_back(dep);
+                else if (key == "- PackageIdentifier") {
+                    if (PackageManifest::isSafePackageIdentifier(val)) {
+                        DependencyInfo dep;
+                        dep.packageIdentifier = val;
+                        outManifest.dependencies.push_back(dep);
+                    }
                 }
             } else if (trimmed.starts_with("- ") && trimmed.size() > 2) {
                 // Dependency entry or tag
                 std::string item = trimmed.substr(2);
-                if (!item.empty()) {
+                if (PackageManifest::isSafePackageIdentifier(item)) {
                     DependencyInfo dep;
                     dep.packageIdentifier = item;
                     outManifest.dependencies.push_back(dep);
@@ -479,8 +502,13 @@ public:
 
         std::unordered_set<std::string> visited;
         std::unordered_set<std::string> visiting;
+        constexpr size_t kMaxDepth = 256;
 
-        std::function<bool(const std::string&)> dfs = [&](const std::string& currentId) -> bool {
+        std::function<bool(const std::string&, size_t)> dfs = [&](const std::string& currentId, size_t depth) -> bool {
+            if (depth > kMaxDepth) {
+                outErrorReason = "Dependency chain exceeds maximum safe depth (" + std::to_string(kMaxDepth) + ")";
+                return false;
+            }
             if (visiting.find(currentId) != visiting.end()) {
                 outErrorReason = "Circular dependency detected: cycle involving package '" + currentId + "'";
                 return false;
@@ -498,7 +526,7 @@ public:
             visiting.insert(currentId);
 
             for (const auto& dep : it->second.dependencies) {
-                if (!dfs(dep.packageIdentifier)) {
+                if (!dfs(dep.packageIdentifier, depth + 1)) {
                     return false;
                 }
             }
@@ -509,7 +537,7 @@ public:
             return true;
         };
 
-        return dfs(rootPackageId);
+        return dfs(rootPackageId, 0);
     }
 };
 

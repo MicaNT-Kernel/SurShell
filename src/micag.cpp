@@ -81,11 +81,70 @@ uint64_t getCurrentTimeMillis() {
         std::chrono::system_clock::now().time_since_epoch()).count());
 }
 
+std::string escapeJsonClaim(std::string_view input) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(input.size() + 8);
+    for (unsigned char c : input) {
+        switch (c) {
+            case '"':  out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20u) {
+                    out += "\\u00";
+                    out.push_back(kHex[(c >> 4) & 0xFu]);
+                    out.push_back(kHex[c & 0xFu]);
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
+        }
+    }
+    return out;
+}
+
+inline constexpr size_t kMaxIpcRingSize = 64ULL * 1024ULL * 1024ULL;
+inline constexpr size_t kMaxIpcWirePayload = 4ULL * 1024ULL * 1024ULL;
+
 } // namespace
 
 // ============================================================================
 // MicaIpcChannel Implementation
 // ============================================================================
+
+uint32_t MicaIpcChannel::computeChecksum(std::span<const uint8_t> payload) noexcept {
+    uint32_t csum = 0x811c9dc5u;
+    for (uint8_t b : payload) {
+        csum ^= b;
+        csum *= 0x01000193u;
+    }
+    return csum;
+}
+
+bool MicaIpcChannel::parseRawFrame(std::span<const uint8_t> rawFrame, MicaIpcPacket& outPacket) {
+    outPacket = MicaIpcPacket{};
+    if (rawFrame.size() < sizeof(MicaIpcHeader)) return false;
+
+    MicaIpcHeader hdr{};
+    std::memcpy(&hdr, rawFrame.data(), sizeof(hdr));
+    if (hdr.magic != MICAIPC_MAGIC || hdr.version != MICAIPC_VERSION) return false;
+    if (hdr.payloadSize > kMaxIpcWirePayload) return false;
+    if (rawFrame.size() - sizeof(MicaIpcHeader) != hdr.payloadSize) return false;
+
+    const auto payloadSpan = rawFrame.subspan(sizeof(MicaIpcHeader), hdr.payloadSize);
+    if (hdr.checksumSha256Partial != 0 && computeChecksum(payloadSpan) != hdr.checksumSha256Partial) {
+        return false;
+    }
+
+    outPacket.header = hdr;
+    outPacket.payload.assign(payloadSpan.begin(), payloadSpan.end());
+    return true;
+}
 
 MicaIpcChannel& MicaIpcChannel::instance() {
     static MicaIpcChannel s_instance;
@@ -101,28 +160,32 @@ MicaIpcChannel::~MicaIpcChannel() {
 }
 
 bool MicaIpcChannel::initializeSharedMemory(size_t ringSize) {
+    if (ringSize < sizeof(MicaIpcHeader) || ringSize > kMaxIpcRingSize) {
+        return false;
+    }
     std::lock_guard<std::mutex> lock(channelMutex_);
-    ringSize_ = ringSize;
+    ringSize_.store(ringSize, std::memory_order_release);
 
     // Allocate host-to-guest and guest-to-host circular buffers
-    hostToGuestRing_.resize(ringSize_, 0);
-    guestToHostRing_.resize(ringSize_, 0);
+    hostToGuestRing_.assign(ringSize, 0);
+    guestToHostRing_.assign(ringSize, 0);
 
-    isConnected_ = true;
-    avgLatencyMicros_ = 3.5;
+    isConnected_.store(true, std::memory_order_release);
+    avgLatencyMicros_.store(3.5, std::memory_order_release);
     return true;
 }
 
 void MicaIpcChannel::shutdown() {
     std::lock_guard<std::mutex> lock(channelMutex_);
-    isConnected_ = false;
+    isConnected_.store(false, std::memory_order_release);
     hostToGuestRing_.clear();
     guestToHostRing_.clear();
 }
 
 bool MicaIpcChannel::sendPacket(MicaIpcServiceId service, uint32_t commandId, std::span<const uint8_t> payload, const uint8_t nonce[32]) {
+    if (payload.size() > kMaxIpcWirePayload) return false;
     std::lock_guard<std::mutex> lock(channelMutex_);
-    if (!isConnected_ || hostToGuestRing_.size() < sizeof(MicaIpcHeader)) return false;
+    if (!isConnected_.load(std::memory_order_acquire) || hostToGuestRing_.size() < sizeof(MicaIpcHeader)) return false;
 
     if (payload.size() > hostToGuestRing_.size() - sizeof(MicaIpcHeader)) {
         return false;
@@ -135,6 +198,7 @@ bool MicaIpcChannel::sendPacket(MicaIpcServiceId service, uint32_t commandId, st
     header.commandId = commandId;
     header.sequenceId = sequenceCounter_.fetch_add(1, std::memory_order_relaxed);
     header.payloadSize = static_cast<uint32_t>(payload.size());
+    header.checksumSha256Partial = computeChecksum(payload);
 
     if (nonce) {
         std::memcpy(header.nonce, nonce, 32);
@@ -148,14 +212,14 @@ bool MicaIpcChannel::sendPacket(MicaIpcServiceId service, uint32_t commandId, st
         std::memcpy(hostToGuestRing_.data() + sizeof(header), payload.data(), payload.size());
     }
 
-    totalPacketsProcessed_.fetch_add(1, std::memory_order_relaxed);
+    totalPacketsProcessed_.fetch_add(1, std::memory_order_release);
     return true;
 }
 
 bool MicaIpcChannel::receivePacket(MicaIpcPacket& outPacket, uint32_t timeoutMs) {
     (void)timeoutMs;
     std::lock_guard<std::mutex> lock(channelMutex_);
-    if (!isConnected_ || hostToGuestRing_.size() < sizeof(MicaIpcHeader)) return false;
+    if (!isConnected_.load(std::memory_order_acquire) || hostToGuestRing_.size() < sizeof(MicaIpcHeader)) return false;
 
     MicaIpcHeader header{};
     std::memcpy(&header, hostToGuestRing_.data(), sizeof(header));
@@ -163,16 +227,21 @@ bool MicaIpcChannel::receivePacket(MicaIpcPacket& outPacket, uint32_t timeoutMs)
     if (header.magic != MICAIPC_MAGIC || header.version != MICAIPC_VERSION) {
         return false;
     }
-    if (header.payloadSize > hostToGuestRing_.size() - sizeof(MicaIpcHeader)) {
+    if (header.payloadSize > kMaxIpcWirePayload ||
+        header.payloadSize > hostToGuestRing_.size() - sizeof(MicaIpcHeader)) {
+        return false;
+    }
+
+    std::vector<uint8_t> payloadBuf(header.payloadSize);
+    if (header.payloadSize > 0) {
+        std::memcpy(payloadBuf.data(), hostToGuestRing_.data() + sizeof(header), header.payloadSize);
+    }
+    if (header.checksumSha256Partial != 0 && computeChecksum(payloadBuf) != header.checksumSha256Partial) {
         return false;
     }
 
     outPacket.header = header;
-    outPacket.payload.resize(header.payloadSize);
-    if (header.payloadSize > 0) {
-        std::memcpy(outPacket.payload.data(), hostToGuestRing_.data() + sizeof(header), header.payloadSize);
-    }
-
+    outPacket.payload = std::move(payloadBuf);
     return true;
 }
 
@@ -195,13 +264,11 @@ MicaGManager::MicaGManager() {
 }
 
 void MicaGManager::setMicaGEnabled(bool enabled) {
-    std::lock_guard<std::mutex> lock(micagMutex_);
-    isEnabled_ = enabled;
+    isEnabled_.store(enabled, std::memory_order_release);
 }
 
 void MicaGManager::setHardwareTpmAttestationEnabled(bool enabled) {
-    std::lock_guard<std::mutex> lock(micagMutex_);
-    hardwareTpmEnabled_ = enabled;
+    hardwareTpmEnabled_.store(enabled, std::memory_order_release);
 }
 
 TpmAttestationQuote MicaGManager::generateTpmQuote(const uint8_t nonce[32]) {
@@ -255,27 +322,32 @@ std::string MicaGManager::synthesizeJwtToken(const PlayIntegrityTokenResult& res
     const std::string headerJson = "{\"alg\":\"RS256\",\"typ\":\"JWT\"}";
     const std::string encodedHeader = base64UrlEncode(headerJson);
 
-    // Payload
+    // Payload (JSON-escaped to prevent claim injection)
+    const std::string safePkg = escapeJsonClaim(res.packageName);
+    const std::string safeLic = escapeJsonClaim(res.appLicensingVerdict);
+    const std::string safeRec = escapeJsonClaim(res.appRecognitionVerdict);
+    const std::string safeCert = escapeJsonClaim(res.appCertificateSha256);
+
     std::ostringstream oss;
     oss << "{"
         << "\"requestDetails\":{"
-        << "\"requestPackageName\":\"" << res.packageName << "\","
+        << "\"requestPackageName\":\"" << safePkg << "\","
         << "\"timestampMillis\":" << res.timestampMillis
         << "},"
-        << "\"appLicensingVerdict\":{\"appLicensingVerdict\":\"" << res.appLicensingVerdict << "\"},"
+        << "\"appLicensingVerdict\":{\"appLicensingVerdict\":\"" << safeLic << "\"},"
         << "\"appIntegrity\":{"
-        << "\"appRecognitionVerdict\":\"" << res.appRecognitionVerdict << "\","
-        << "\"packageName\":\"" << res.packageName << "\","
-        << "\"certificateSha256Digest\":[\"" << res.appCertificateSha256 << "\"]"
+        << "\"appRecognitionVerdict\":\"" << safeRec << "\","
+        << "\"packageName\":\"" << safePkg << "\","
+        << "\"certificateSha256Digest\":[\"" << safeCert << "\"]"
         << "},"
         << "\"deviceIntegrity\":{\"deviceRecognitionVerdict\":[";
 
     for (size_t i = 0; i < res.deviceRecognitionVerdicts.size(); ++i) {
-        oss << "\"" << res.deviceRecognitionVerdicts[i] << "\"";
+        oss << "\"" << escapeJsonClaim(res.deviceRecognitionVerdicts[i]) << "\"";
         if (i + 1 < res.deviceRecognitionVerdicts.size()) oss << ",";
     }
     oss << "]},"
-        << "\"accountDetails\":{\"appLicensingVerdict\":\"" << res.appLicensingVerdict << "\"}"
+        << "\"accountDetails\":{\"appLicensingVerdict\":\"" << safeLic << "\"}"
         << "}";
 
     const std::string encodedPayload = base64UrlEncode(oss.str());
@@ -301,7 +373,7 @@ PlayIntegrityTokenResult MicaGManager::requestIntegrityToken(
     res.timestampMillis = getCurrentTimeMillis();
     res.appCertificateSha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-    if (!isEnabled_) {
+    if (!isEnabled_.load(std::memory_order_acquire)) {
         res.success = false;
         return res;
     }
@@ -322,7 +394,7 @@ PlayIntegrityTokenResult MicaGManager::requestIntegrityToken(
 
     // Set clean-room verdicts
     res.deviceRecognitionVerdicts.push_back("MEETS_BASIC_INTEGRITY");
-    if (hardwareTpmEnabled_ && quote.hardwarePresent) {
+    if (hardwareTpmEnabled_.load(std::memory_order_acquire) && quote.hardwarePresent) {
         res.deviceRecognitionVerdicts.push_back("MEETS_VIRTUAL_INTEGRITY");
         res.deviceRecognitionVerdicts.push_back("MEETS_DEVICE_INTEGRITY");
     }
